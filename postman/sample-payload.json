@@ -1,0 +1,10 @@
+{
+  "machine_id": "MACH-101",
+  "readings": [
+    {
+      "sensor": "vibration",
+      "value": 12.6,
+      "unit": "mm/s"
+    }
+  ]
+}
