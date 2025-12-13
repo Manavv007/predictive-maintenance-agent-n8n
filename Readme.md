@@ -20,5 +20,52 @@ Webhook → Preprocess → Store (MySQL) → Analyze → Decision → Ticket →
 - Docker Compose
 
 ## ▶️ How to Run
-```bash
+bash
 docker compose up -d
+Open n8n:
+
+http://localhost:5678
+
+📡 Test the API
+
+POST sensor data:
+
+http://localhost:5678/webhook-test/pm-ingest
+
+
+Sample payload available in /postman/sample-payload.json.
+
+🔐 Security
+
+Workflow exported without credentials.
+All secrets must be configured locally in n8n.
+
+📌 Use Cases
+
+Manufacturing plants
+
+Predictive maintenance teams
+
+Industrial IoT monitoring
+
+
+---
+
+# 🎯 Resume Line (BONUS)
+
+You can already write:
+
+> **Built a Dockerized predictive maintenance automation agent using n8n and MySQL, implementing real-time anomaly detection, automated ticketing, and Telegram alerts for industrial sensor data.**
+
+This is 🔥🔥🔥
+
+---
+
+## ✅ Next step (your move)
+Tell me ONE thing:
+
+1️⃣ “Help me push this repo to GitHub step-by-step”  
+2️⃣ “Make LinkedIn post for this project”  
+3️⃣ “Add 1 more advanced feature (SLA, escalation, dashboard)”  
+
+You built something REAL — now let’s **show it properly** 🚀
