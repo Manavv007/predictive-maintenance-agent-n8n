@@ -47,25 +47,3 @@ Manufacturing plants
 Predictive maintenance teams
 
 Industrial IoT monitoring
-
-
----
-
-# 🎯 Resume Line (BONUS)
-
-You can already write:
-
-> **Built a Dockerized predictive maintenance automation agent using n8n and MySQL, implementing real-time anomaly detection, automated ticketing, and Telegram alerts for industrial sensor data.**
-
-This is 🔥🔥🔥
-
----
-
-## ✅ Next step (your move)
-Tell me ONE thing:
-
-1️⃣ “Help me push this repo to GitHub step-by-step”  
-2️⃣ “Make LinkedIn post for this project”  
-3️⃣ “Add 1 more advanced feature (SLA, escalation, dashboard)”  
-
-You built something REAL — now let’s **show it properly** 🚀
