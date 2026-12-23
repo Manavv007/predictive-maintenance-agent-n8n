@@ -1,258 +1,260 @@
 {
-  "name": "My workflow",
+  "name": "Predictive maintenance | Ingestion and alert delivery",
   "nodes": [
     {
-      "parameters": {
-        "httpMethod": "POST",
-        "path": "57fac108-af0c-407a-80ea-59b75fdfcdae",
-        "options": {}
-      },
+      "name": "Sensor webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
+      "id": "775fcd9d-b9c3-4925-bf08-30495e2d8b5d",
       "position": [
         0,
         0
       ],
-      "id": "b4baa428-8542-4dc7-808c-525b49b2562d",
-      "name": "Webhook",
-      "webhookId": "57fac108-af0c-407a-80ea-59b75fdfcdae"
-    },
-    {
       "parameters": {
-        "operation": "executeQuery",
-        "query": "SELECT value, ts\nFROM readings\nWHERE machine_id = '{{$json[\"machine_id\"]}}'\n  AND sensor_type = '{{$json[\"sensor_type\"]}}'\nORDER BY ts DESC\nLIMIT 100;\n",
+        "httpMethod": "POST",
+        "path": "pm-ingest",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
         "options": {}
       },
-      "type": "n8n-nodes-base.mySql",
-      "typeVersion": 2.5,
+      "webhookId": "1aa2621e-faea-4c6c-9ac1-ceac7eb48dfc"
+    },
+    {
+      "name": "Score batch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "0371f289-f8b2-467e-94c5-61826aa8ab33",
       "position": [
-        432,
-        192
+        260,
+        0
       ],
-      "id": "4135b348-618d-4a04-91b0-41f87f919e50",
-      "name": "Fetch Recent Readings",
-      "credentials": {
-        "mySql": {
-          "id": "i5UvsU9qEwtWFvd7",
-          "name": "MySQL account"
+      "parameters": {
+        "method": "POST",
+        "url": "http://agent:8080/v1/ingest",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 15000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
         }
       }
     },
     {
-      "parameters": {
-        "jsCode": "// Anomaly Detection - Function node\n// Config\nconst Z_THRESHOLD = 3.0;\nconst WINDOW_MIN = 10;\nconst EWMA_ALPHA = 0.3;\n\n// Helper funcs\nfunction mean(arr) {\n  if (!arr.length) return 0;\n  return arr.reduce((a,b)=>a+b,0)/arr.length;\n}\nfunction std(arr, m) {\n  if (!arr.length) return 0;\n  m = m ?? mean(arr);\n  const v = arr.reduce((s,x)=> s + Math.pow(x - m, 2), 0) / arr.length;\n  return Math.sqrt(v);\n}\nfunction ewma(arr, alpha) {\n  if (!arr.length) return 0;\n  // compute from oldest->newest\n  let s = arr[0];\n  for (let i = 1; i < arr.length; i++) {\n    s = alpha*arr[i] + (1-alpha)*s;\n  }\n  return s;\n}\n\n// rows returned by SELECT (newest-first)\nconst rows = items.map(i => ({ value: Number(i.json.value), ts: i.json.ts }));\nconst values_desc = rows.map(r => r.value); // newest -> oldest\nconst values = values_desc.slice().reverse();    // oldest -> newest\nconst n = values.length;\n\n// Try to get the current reading from the Preprocess node (original item)\nlet currentReading;\ntry {\n  const pre = $node[\"Preprocess Sensor Data\"].json;\n  currentReading = pre && pre.value !== undefined ? Number(pre.value) : null;\n} catch (e) {\n  currentReading = null;\n}\n\n// If the DB query returned rows, prefer the newest row as currentValue if not found above\nlet currentValue = currentReading !== null ? currentReading : (values_desc.length ? values_desc[0] : (values.length ? values[values.length-1] : null));\n\nif (n === 0) {\n  return [{ json: { anomaly: false, reason: 'no_data', samples: 0, currentValue } }];\n}\nif (n < WINDOW_MIN) {\n  return [{ json: { anomaly: false, reason: 'not_enough_data', samples: n, currentValue } }];\n}\n\nconst m = mean(values);\nconst sd = std(values, m);\nconst z = sd === 0 ? 0 : (currentValue - m)/sd;\nconst ewma_now = ewma(values.concat([currentValue]), EWMA_ALPHA);\nconst ewma_prior = ewma(values, EWMA_ALPHA);\nconst slope = ewma_now - ewma_prior;\n\nlet anomaly = false;\nlet severity = null;\nif (Math.abs(z) >= Z_THRESHOLD) {\n  anomaly = true;\n  severity = Math.abs(z) > 5 ? 'critical' : 'high';\n} else if (slope > (Math.abs(m) * 0.05)) {\n  anomaly = true;\n  severity = 'medium';\n} else if (currentValue > (m * 1.25)) {\n  anomaly = true;\n  severity = 'medium';\n}\n\nreturn [{ json: { anomaly, severity, z, mean: m, std: sd, slope, samples: n, currentValue, machine_id: $json[\"machine_id\"], sensor_type: $json[\"sensor_type\"], ts: $json[\"ts\"] || new Date().toISOString() } }];\n"
-      },
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "name": "Return decision",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "id": "b65f7c02-957b-48ab-a9f8-f650ef49e03b",
       "position": [
-        720,
-        16
+        520,
+        0
       ],
-      "id": "c71c51aa-8014-49bc-b795-c5546ececd82",
-      "name": "Anomaly Detection"
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}"
+        }
+      }
     },
     {
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "4043023c-4081-4b3b-9831-44324e0a7993",
+      "position": [
+        0,
+        320
+      ],
       "parameters": {
-        "rules": {
-          "values": [
+        "rule": {
+          "interval": [
             {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 3
-                },
-                "conditions": [
-                  {
-                    "leftValue": "={{$json[\"anomaly\"]}}",
-                    "rightValue": "={{true}}",
-                    "operator": {
-                      "type": "boolean",
-                      "operation": "equals"
-                    },
-                    "id": "f5e01618-db46-41d8-8788-f035d0eb3095"
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "TRUE"
+              "field": "minutes",
+              "minutesInterval": 1
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "Claim alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "fe48df51-4631-41e3-aead-55edad3d01a9",
+      "position": [
+        260,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://agent:8080/v1/alerts/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "name": "Alert ready",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "id": "0da716e0-61ef-4bf1-937c-702b313737e4",
+      "position": [
+        520,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "88de2dd9-9ba1-40c6-8b99-b828e9c3a305",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
         },
         "options": {}
-      },
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 3.4,
-      "position": [
-        928,
-        16
-      ],
-      "id": "9f64d121-7b5d-4987-9f4d-8a5c0379fcd8",
-      "name": "Switch",
-      "alwaysOutputData": false
+      }
     },
     {
-      "parameters": {
-        "chatId": "1392924472",
-        "text": "=[{{$json[\"severity\"].toUpperCase()}}] MACHINE {{$json[\"machine_id\"]}} — {{$json[\"sensor_type\"]}} anomaly detected\n\nValue: {{$json[\"currentValue\"]}}\nZ-score: {{$json[\"z\"]}}\nTime: {{$json[\"ts\"]}}\n\nTicket: created in DB\n",
-        "additionalFields": {}
-      },
+      "name": "Notify maintenance",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
+      "id": "ecacf17c-e83f-460b-8671-ee18fc6617ce",
       "position": [
-        1136,
-        304
+        780,
+        300
       ],
-      "id": "78630e9f-80da-40c4-89c3-ddc60f886260",
-      "name": "Send a text message",
-      "webhookId": "4222be02-5041-408d-8284-dc81063844d6",
-      "credentials": {
-        "telegramApi": {
-          "id": "V55bB0ynb1Nj9wYo",
-          "name": "Telegram account"
+      "parameters": {
+        "chatId": "REPLACE_WITH_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
         }
       }
     },
     {
-      "parameters": {
-        "jsCode": "// Preprocess Sensor Data\n// Code node | Run Once for All Items\n\nconst inputItems = $input.all();\nconst webhookPayload = inputItems[0].json;\n\n// 🔑 Webhook body is inside `.body`\nconst payload = webhookPayload.body || {};\nconst ts = payload.ts || new Date().toISOString();\n\nconst output = [];\n\n// Multiple readings\nif (Array.isArray(payload.readings) && payload.readings.length > 0) {\n  for (const r of payload.readings) {\n    output.push({\n      json: {\n        machine_id: payload.machine_id,\n        sensor_type: r.sensor,\n        value: Number(r.value),\n        unit: r.unit || null,\n        ts\n      }\n    });\n  }\n}\n\n// Safety net (should never trigger now)\nif (output.length === 0) {\n  return [{\n    json: {\n      error: \"No valid sensor data found\",\n      received_payload: payload\n    }\n  }];\n}\n\nreturn output;\n"
-      },
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "name": "Confirm delivery",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "id": "021ce6fe-64b4-43e6-82d8-12b9d792ca51",
       "position": [
-        208,
-        0
+        1040,
+        300
       ],
-      "id": "7e3724e8-e84d-4edb-be70-ece95e2e2154",
-      "name": "Preprocess Sensor Data"
-    },
-    {
       "parameters": {
-        "operation": "executeQuery",
-        "query": "INSERT INTO readings (machine_id, sensor_type, value, unit, ts)\nVALUES (\n  '{{$json[\"machine_id\"]}}',\n  '{{$json[\"sensor_type\"]}}',\n  {{$json[\"value\"]}},\n  '{{$json[\"unit\"]}}',\n  STR_TO_DATE(\n    REPLACE(REPLACE('{{$json[\"ts\"]}}','T',' '),'Z',''),\n    '%Y-%m-%d %H:%i:%s.%f'\n  )\n);\n",
-        "options": {}
-      },
-      "type": "n8n-nodes-base.mySql",
-      "typeVersion": 2.5,
-      "position": [
-        416,
-        0
-      ],
-      "id": "66eb2a07-5dfb-42d8-82e7-51a1aaeff908",
-      "name": "Insert Reading ",
-      "credentials": {
-        "mySql": {
-          "id": "i5UvsU9qEwtWFvd7",
-          "name": "MySQL account"
-        }
-      }
-    },
-    {
-      "parameters": {
-        "operation": "executeQuery",
-        "query": "INSERT INTO tickets (machine_id, sensor_type, severity, metric_value, metric_window_mean, metric_window_std, notes)\nVALUES (\n  '{{$json[\"machine_id\"]}}',\n  '{{$json[\"sensor_type\"]}}',\n  '{{$json[\"severity\"]}}',\n  {{$json[\"currentValue\"]}},\n  {{$json[\"mean\"]}},\n  {{$json[\"std\"]}},\n  'Auto-detected anomaly z={{$json[\"z\"]}} slope={{$json[\"slope\"]}}'\n);\n",
-        "options": {}
-      },
-      "type": "n8n-nodes-base.mySql",
-      "typeVersion": 2.5,
-      "position": [
-        1136,
-        16
-      ],
-      "id": "e55c8717-6e1a-4eca-902d-09ae58600e35",
-      "name": "Insert Ticket",
-      "credentials": {
-        "mySql": {
-          "id": "i5UvsU9qEwtWFvd7",
-          "name": "MySQL account"
+        "method": "POST",
+        "url": "http://agent:8080/v1/alerts/sent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ lease: $('Claim alert').first().json.lease }) }}",
+        "options": {
+          "timeout": 15000
         }
       }
     }
   ],
-  "pinData": {},
   "connections": {
-    "Webhook": {
+    "Sensor webhook": {
       "main": [
         [
           {
-            "node": "Preprocess Sensor Data",
+            "node": "Score batch",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Fetch Recent Readings": {
+    "Score batch": {
       "main": [
         [
           {
-            "node": "Anomaly Detection",
+            "node": "Return decision",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Anomaly Detection": {
+    "Every minute": {
       "main": [
         [
           {
-            "node": "Switch",
+            "node": "Claim alert",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Switch": {
+    "Claim alert": {
       "main": [
         [
           {
-            "node": "Insert Ticket",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Send a text message",
+            "node": "Alert ready",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Preprocess Sensor Data": {
+    "Alert ready": {
       "main": [
         [
           {
-            "node": "Insert Reading ",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Fetch Recent Readings",
+            "node": "Notify maintenance",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Insert Ticket": {
+    "Notify maintenance": {
       "main": [
-        []
+        [
+          {
+            "node": "Confirm delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
       ]
     }
   },
   "active": false,
   "settings": {
-    "executionOrder": "v1"
-  },
-  "versionId": "905083fe-de78-4366-9c2f-483abcfe8ba1",
-  "meta": {
-    "templateCredsSetupCompleted": true,
-    "instanceId": "524940ab2cd2a5cec6087f4d4747bfc08aeb831105d87c6649678c982e2ccf97"
-  },
-  "id": "Y5avlMp9v9AE49wB",
-  "tags": []
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false
+  }
 }

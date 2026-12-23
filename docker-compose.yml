@@ -1,30 +1,53 @@
 services:
   mysql:
-    image: mysql:8.0
+    image: mysql:8.4
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: root
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Generate .env first}
       MYSQL_DATABASE: pm_agent
-    ports:
-      - "3307:3306"
+      MYSQL_USER: pm
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Generate .env first}
     volumes:
-      - mysql_data:/var/lib/mysql
+      - telemetry:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u pm pm_agent -e 'SELECT 1'"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+
+  agent:
+    build: .
+    restart: unless-stopped
+    environment:
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Generate .env first}
+      INGEST_KEY: ${INGEST_KEY:?Generate .env first}
+      ADMIN_KEY: ${ADMIN_KEY:?Generate .env first}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
 
   n8n:
-    image: n8nio/n8n
+    image: n8nio/n8n:latest
+    restart: unless-stopped
     ports:
-      - "5678:5678"
+      - "127.0.0.1:5678:5678"
     depends_on:
-      - mysql
+      agent:
+        condition: service_healthy
     environment:
-      DB_TYPE: mysqldb
-      DB_MYSQLDB_HOST: mysql
-      DB_MYSQLDB_DATABASE: pm_agent
-      DB_MYSQLDB_USER: root
-      DB_MYSQLDB_PASSWORD: root
       GENERIC_TIMEZONE: Asia/Kolkata
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Generate .env first}
+      N8N_DIAGNOSTICS_ENABLED: "false"
     volumes:
-      - n8n_data:/home/node/.n8n
+      - automation:/home/node/.n8n
 
 volumes:
-  mysql_data:
-  n8n_data:
+  telemetry:
+  automation:

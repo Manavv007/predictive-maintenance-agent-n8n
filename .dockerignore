@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!agent
+!agent/*
+!sql
+!sql/schema.sql
+**/__pycache__

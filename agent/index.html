@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maintenance | Fleet overview</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+<header><div class="wrap row">
+  <strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#6ce5c7"/><path d="M4 17h6l4-10 4 18 4-12 2 4h4" fill="none" stroke="#132630" stroke-width="2.5"/></svg>Maintenance</strong>
+  <span id="mode">Connecting…</span>
+</div></header>
+<main class="wrap">
+  <form hidden><label>Operator key <input type="password" required autocomplete="off"></label> <button>Connect</button></form>
+  <p role="alert" hidden></p>
+  <div id="panel" hidden>
+    <div class="row"><h1>Fleet overview</h1><small id="updated"></small></div>
+    <section id="stats"></section>
+    <div class="grid">
+      <article><div class="row"><h2>Sensor history</h2><select aria-label="Sensor"></select></div>
+        <div id="detail"></div>
+        <svg id="chart" role="img" viewBox="0 0 680 228"></svg>
+        <div class="legend"><span>Reading</span><span>Baseline</span><span>Anomaly</span></div>
+      </article>
+      <article><div class="row"><h2>Sensor streams</h2><input type="search" placeholder="Filter…" aria-label="Filter streams"></div>
+        <div id="streams"></div>
+      </article>
+    </div>
+    <article><div class="row"><h2>Maintenance tickets</h2><label><input type="checkbox"> Include resolved</label></div>
+      <div id="tickets"></div>
+    </article>
+    <footer>Latest 100 streams · 40 readings per stream · Up to 100 tickets, active first · Times shown locally</footer>
+  </div>
+</main>
+</html>

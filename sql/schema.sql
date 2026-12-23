@@ -1,25 +1,48 @@
-CREATE TABLE IF NOT EXISTS readings (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  machine_id VARCHAR(50) NOT NULL,
-  sensor_type VARCHAR(50) NOT NULL,
-  value DOUBLE NOT NULL,
-  unit VARCHAR(20),
-  ts DATETIME NOT NULL
+CREATE TABLE IF NOT EXISTS pm_writer (
+  id INT PRIMARY KEY
+);
+INSERT INTO pm_writer (id) VALUES (1) ON DUPLICATE KEY UPDATE id=1;
+
+CREATE TABLE IF NOT EXISTS pm_batches (
+  event_id VARCHAR(80) PRIMARY KEY,
+  payload_hash CHAR(64) NOT NULL,
+  response TEXT NOT NULL
 );
 
-CREATE INDEX idx_readings_machine_sensor_ts
-ON readings (machine_id, sensor_type, ts);
+CREATE TABLE IF NOT EXISTS pm_samples (
+  id INTEGER PRIMARY KEY AUTO_INCREMENT,
+  machine VARCHAR(50) NOT NULL,
+  sensor VARCHAR(50) NOT NULL,
+  unit VARCHAR(20) NOT NULL,
+  ts CHAR(24) NOT NULL,
+  metric DOUBLE NOT NULL,
+  reason VARCHAR(30) NOT NULL,
+  severity VARCHAR(12),
+  baseline DOUBLE,
+  z DOUBLE,
+  INDEX sample_stream (machine,sensor,id)
+);
 
-CREATE TABLE IF NOT EXISTS tickets (
-  ticket_id INT AUTO_INCREMENT PRIMARY KEY,
-  machine_id VARCHAR(50) NOT NULL,
-  sensor_type VARCHAR(50) NOT NULL,
-  detected_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-  severity VARCHAR(20),
-  metric_value DOUBLE,
-  metric_window_mean DOUBLE,
-  metric_window_std DOUBLE,
-  status VARCHAR(20) DEFAULT 'open',
-  notes TEXT,
-  resolved_at DATETIME
+CREATE TABLE IF NOT EXISTS pm_incidents (
+  id INTEGER PRIMARY KEY AUTO_INCREMENT,
+  machine VARCHAR(50) NOT NULL,
+  sensor VARCHAR(50) NOT NULL,
+  opened CHAR(24) NOT NULL,
+  last_seen CHAR(24) NOT NULL,
+  severity VARCHAR(12) NOT NULL,
+  hits INT NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  resolved CHAR(24),
+  sample_id INT NOT NULL REFERENCES pm_samples(id),
+  INDEX incident_stream (machine,sensor,status)
+);
+
+CREATE TABLE IF NOT EXISTS pm_alerts (
+  id INTEGER PRIMARY KEY AUTO_INCREMENT,
+  incident_id INT NOT NULL REFERENCES pm_incidents(id),
+  message VARCHAR(512) NOT NULL,
+  lease CHAR(32),
+  available BIGINT NOT NULL,
+  attempts INT NOT NULL DEFAULT 0,
+  sent CHAR(24)
 );

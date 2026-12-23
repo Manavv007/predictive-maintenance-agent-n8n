@@ -1,49 +1,115 @@
-# Predictive Maintenance Agent (n8n)
+# Predictive maintenance agent
 
-A real-world industrial automation agent built using **n8n**, **MySQL**, and **Docker** that detects machine anomalies from sensor data and automatically raises maintenance tickets with real-time alerts.
+Detect unusual machine readings, investigate the trend and track the repair in one place. n8n accepts sensor batches and delivers Telegram notifications. A Python service scores each sensor separately and commits samples, tickets and pending alerts together in MySQL.
 
-## 🚀 Features
-- Webhook-based sensor ingestion
-- Data preprocessing & normalization
-- Sliding-window anomaly detection
-- Automatic ticket creation
-- Telegram alert notifications
-- Dockerized local deployment
+![Demo console showing Pump-07 vibration rising to 4.2 mm/s and two active maintenance tickets](docs/dashboard.png)
 
-## 🧱 Architecture
-Webhook → Preprocess → Store (MySQL) → Analyze → Decision → Ticket → Alert
+## Try it in a minute
 
-## 🛠️ Tech Stack
-- n8n (local, Docker)
-- MySQL
-- Telegram Bot API
-- Docker Compose
+From the repository root with Python 3.12 or newer, run
 
-## ▶️ How to Run
-bash
-docker compose up -d
-Open n8n:
+```sh
+python -m agent.server --demo
+```
 
-http://localhost:5678
+Open [the dashboard](http://127.0.0.1:8080). On Windows, use `py` if `python` is unavailable. The demo uses temporary SQLite storage, requires no packages or accounts and resets when stopped. It is loopback-only and skips authentication. No messages leave the demo.
 
-📡 Test the API
+1. Inspect **Pump-07 / vibration**. The final reading is 4.2 mm/s. Hover over points to compare readings with the dashed baseline.
+2. Select the **Motor-12** ticket to investigate its temperature spike. Acknowledge it, resolve it and check **Include resolved** to see its history.
+3. Submit your own data from a second terminal. The dashboard refreshes every ten seconds when idle.
 
-POST sensor data:
+```sh
+curl -H "Content-Type: application/json" --data-binary "@postman/sample-payload.json" http://127.0.0.1:8080/v1/ingest
+```
 
-http://localhost:5678/webhook-test/pm-ingest
+The first ten accepted samples for a new stream establish its baseline. Repeat the sample ten times total, then change 12.6 to 15.0. Expect a critical spike and a ticket ID.
 
+## Run the integrated stack
 
-Sample payload available in /postman/sample-payload.json.
+**Upgrading an existing installation?** Back up your MySQL data, exported workflows, credentials and n8n encryption key before switching. The new Compose file uses fresh `telemetry` and `automation` volumes. It leaves the old volumes alone. Past readings, tickets and accounts are not imported automatically. Keep your old configuration for rollback. Avoid deleting volumes. The original screenshots in the repository show the earlier workflow.
 
-🔐 Security
+With Docker Compose v2 and Python installed, run
 
-Workflow exported without credentials.
-All secrets must be configured locally in n8n.
+```sh
+python -m agent.configure
+docker compose up -d --build --wait
+docker compose ps
+```
 
-📌 Use Cases
+The setup command creates a private, ignored `.env` and refuses to overwrite an existing file. If maintaining your own file, set independent random values for `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD`, `N8N_ENCRYPTION_KEY`, `INGEST_KEY` and `ADMIN_KEY` (use 32 random bytes encoded as hex for each). Keep these backed up privately. Changing the file alone won't rotate stored MySQL passwords or re-encrypt n8n credentials.
 
-Manufacturing plants
+- Open [the console](http://127.0.0.1:8080) and enter `ADMIN_KEY`. The key stays in page memory.
+- Open [n8n](http://localhost:5678), create the local owner account and import [My workflow.json](My%20workflow.json). The workflow starts inactive.
+- Create two **Header Auth** credentials. Both use header name `X-API-Key`. For their values, copy the actual keys from your local `.env`.
 
-Predictive maintenance teams
+| Credential value | Assign to nodes |
+| --- | --- |
+| INGEST_KEY | Sensor webhook, Score batch |
+| ADMIN_KEY | Claim alert, Confirm delivery |
 
-Industrial IoT monitoring
+In **Notify maintenance**, configure a Telegram bot credential and replace `REPLACE_WITH_CHAT_ID` with a chat the bot can reach. To run without Telegram, disable **Every minute** before publishing. Pending alerts remain queued for active tickets. Publish the workflow and test it with your ingestion key in the shell environment.
+
+```sh
+curl -H "X-API-Key: $INGEST_KEY" -H "Content-Type: application/json" --data-binary "@postman/sample-payload.json" http://localhost:5678/webhook/pm-ingest
+```
+
+Use `/webhook-test/pm-ingest` only while listening for a test event in the editor. If the webhook fails, check `docker compose logs agent n8n` and [service health](http://127.0.0.1:8080/health). The agent initializes [its own tables](sql/schema.sql) at startup. n8n stores its internal state separately. MySQL has no published host port.
+
+## What happens to a reading
+
+```mermaid
+flowchart TD
+  A[Sensor batch] --> B[n8n authenticated webhook]
+  B --> C[Validate and score by stream]
+  C --> D[(MySQL transaction)]
+  D --> E[Webhook response]
+  D --> F[Operator dashboard]
+  F -->|Acknowledge or resolve| D
+  G[n8n minute timer] --> H[Claim pending alert]
+  D --> H
+  H -->|Ready| I[Telegram]
+  I -->|Confirm delivery| D
+```
+
+```json
+{
+  "machine_id": "MACH-101",
+  "event_id": "MACH-101-8471",
+  "ts": "2026-01-02T10:45:00+05:30",
+  "readings": [
+    {"sensor": "vibration", "value": 12.6, "unit": "mm/s"},
+    {"sensor": "temperature", "value": 62, "unit": "°C"}
+  ]
+}
+```
+
+- Send 1–64 distinct sensors per batch, up to 64 KiB. Identifiers start with a letter or digit and accept ASCII letters, digits, dots, underscores, hyphens and colons. Machine and sensor IDs are case-sensitive, up to 50 characters. Values must be finite JSON numbers within ±10¹⁵.
+- Use a globally unique `event_id` (up to 80 characters) for safe retries. Reusing it with the same JSON returns the original decision with `replayed: true`. Reusing it with changed data returns 409. Omitting it records each submission.
+- Omit `ts` for server time or use an ISO timestamp with an offset. Times are normalized to UTC milliseconds. Older readings and changes to a stream's unit return 409. Invalid input returns 400. The entire batch rolls back on conflict. Use a new stream ID when changing units.
+- The response has one entry per sensor in `results`, including `reason`, `samples`, `mean`, `std`, `z`, `slope`, `anomaly`, `severity`, `ticket_id` and `alert_queued`. A queued alert is not a delivery receipt.
+
+### Scoring and operations
+
+The detector uses up to 100 prior non-anomalous readings per machine and sensor. It excludes the incoming reading. The effective standard deviation is the largest of population standard deviation, 1% of the absolute mean and 1e-9. This keeps flat streams scorable. Absolute z-scores ≥5 are critical and ≥3 are high. Otherwise an EWMA step (α = 0.3) exceeding all of 5% of the absolute mean, 0.6 standard deviations and the noise floor in magnitude is medium.
+
+Repeated anomalies increment the active ticket's hit count. The ticket keeps the first sample at its highest severity. Escalation reopens an acknowledged ticket and queues a new notification. Resolving a ticket stops pending delivery for that ticket. A later anomaly creates another ticket. The worker claims one alert per minute and retries unconfirmed claims after 2, 4, 8 minutes and so on up to 60 minutes. A lost confirmation can cause duplicate delivery.
+
+| Agent endpoint | Access | Purpose |
+| --- | --- | --- |
+| GET /health | Local | Database connectivity |
+| POST /v1/ingest | Ingest | Direct batch API |
+| GET /v1/overview | Admin | Latest 100 streams, 40 points each, up to 100 tickets and pending count |
+| POST /v1/tickets/{id} | Admin | Send `{"status":"acknowledged"}` or `{"status":"resolved"}` |
+| POST /v1/alerts/claim | Admin | Send `{}` to claim the next alert |
+| POST /v1/alerts/sent | Admin | Send the returned `lease` in a JSON object after delivery |
+
+**Scope.** This is a local condition-monitoring prototype. It does not estimate remaining useful life. Validate thresholds on labeled equipment history before relying on alerts. Persistent shifts stay outside the baseline, so use a new sensor ID after recalibration. Writes serialize through a database lock and history grows without automatic deletion. Dashboard counts reflect the displayed data. Before external deployment, add a hardened HTTP server, TLS, rate limits, per-user permissions, retention and backups. Pin tested container digests for repeatable deployments.
+
+## Verification
+
+```sh
+python -m unittest -v
+node --check agent/app.js
+```
+
+The default tests use disposable SQLite databases. Set `TEST_MYSQL=1` only against a fresh isolated test database. The suite exercises queue delivery and writes test records. For browser checks install Playwright, run `python -m playwright install chromium`, then `python -m tests.browser`. The GitHub Actions configuration also checks Compose, runs the suite against MySQL, imports the workflow in n8n and captures a dashboard screenshot. A real Telegram send requires your own bot.
