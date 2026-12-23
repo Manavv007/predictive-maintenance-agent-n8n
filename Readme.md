@@ -2,6 +2,8 @@
 
 Detect unusual machine readings, investigate the trend and track the repair in one place. n8n accepts sensor batches and delivers Telegram notifications. A Python service scores each sensor separately and commits samples, tickets and pending alerts together in MySQL.
 
+![Demo console showing Pump-07 vibration rising to 4.2 mm/s and two active maintenance tickets](docs/dashboard.png)
+
 ## Try it in a minute
 
 From the repository root with Python 3.12 or newer, run
