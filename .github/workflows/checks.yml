@@ -1,0 +1,28 @@
+name: Maintenance checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest -v
+      - run: node --check agent/app.js
+      - run: python -m agent.configure
+      - run: docker compose config --quiet
+      - run: docker compose up -d --build --wait agent
+      - run: docker compose run --rm --no-deps -e TEST_MYSQL=1 -v "$PWD/tests:/app/tests:ro" -v "$PWD/postman:/app/postman:ro" -v "$PWD/My workflow.json:/app/My workflow.json:ro" agent python -B -m unittest -v
+      - run: docker compose run --rm --no-deps -v "$PWD/My workflow.json:/tmp/maintenance.json:ro" n8n import:workflow --input=/tmp/maintenance.json
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - run: python -m tests.browser
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard
+          path: dashboard.png
+      - if: always()
+        run: docker compose down -v

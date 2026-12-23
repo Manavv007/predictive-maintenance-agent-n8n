@@ -4,3 +4,7 @@ node_modules/
 .n8n/
 mysql_data/
 n8n_data/
+
+__pycache__/
+*.pyc
+/dashboard.png
