@@ -1,4 +1,8 @@
-# Predictive maintenance agent
+# Predictive Maintenance Agent
+
+[![Maintenance checks](https://github.com/Manavv007/predictive-maintenance-agent-n8n/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Manavv007/predictive-maintenance-agent-n8n/actions/workflows/checks.yml)
+
+[Quick demo](#try-it-in-a-minute) · [Trigger a ticket](#trigger-a-ticket) · [Docker setup](#run-the-integrated-stack) · [API and scoring](#what-happens-to-a-reading) · [Tests](#verification)
 
 Detect unusual machine readings, investigate the trend and track the repair in one place. n8n accepts sensor batches and delivers Telegram notifications. A Python service scores each sensor separately and commits samples, tickets and pending alerts together in MySQL.
 
@@ -6,9 +10,11 @@ Detect unusual machine readings, investigate the trend and track the repair in o
 
 ## Try it in a minute
 
-From the repository root with Python 3.12 or newer, run
+The demo starts with **480 simulated readings across six machines**, 12 sensor streams and two active tickets. You only need Python 3.12 or newer. If you already have the repository, run just the last command from its root.
 
 ```sh
+git clone https://github.com/Manavv007/predictive-maintenance-agent-n8n.git
+cd predictive-maintenance-agent-n8n
 python -m agent.server --demo
 ```
 
@@ -22,9 +28,49 @@ Open [the dashboard](http://127.0.0.1:8080). On Windows, use `py` if `python` is
 curl -H "Content-Type: application/json" --data-binary "@postman/sample-payload.json" http://127.0.0.1:8080/v1/ingest
 ```
 
-The first ten accepted samples for a new stream establish its baseline. Repeat the sample ten times total, then change 12.6 to 15.0. Expect a critical spike and a ticket ID.
+In Windows PowerShell, use `curl.exe` in place of `curl`. The [sample payload](postman/sample-payload.json) adds a single reading for MACH-101.
+
+## Trigger a ticket
+
+Keep the demo running. In a second terminal, start `python` (or `py` on Windows), paste the following code and press Enter on a blank line to finish the loop. Each run creates a new machine so you can repeat the experiment.
+
+```python
+import json
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+machine = "Demo-" + uuid4().hex[:8]
+for value in [9, 11] * 5 + [15, 16]:
+    body = {"machine_id": machine, "readings": [
+        {"sensor": "vibration", "value": value, "unit": "mm/s"}
+    ]}
+    request = Request("http://127.0.0.1:8080/v1/ingest",
+                      data=json.dumps(body).encode(),
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=5) as response:
+        result = json.load(response)["results"][0]
+    print(machine, value, result["reason"], result["z"],
+          result["ticket_id"], result["alert_queued"])
+```
+
+Filter **Sensor streams** by the printed machine ID. The baseline is 10 mm/s with a standard deviation of 1 mm/s.
+
+| Input | Expected decision | Ticket effect |
+| --- | --- | --- |
+| Ten readings alternating between 9 and 11 | `warming_up` | No ticket |
+| 15 mm/s | Critical spike, z = 5 | Creates one ticket and queues an alert |
+| 16 mm/s | Critical spike, z = 6 | Same ticket ID, two hits, no second alert |
+
+The chart shows the latest value of 16 mm/s. The ticket retains 15 mm/s as the reading that first triggered its highest severity. The demo keeps alerts local.
 
 ## Run the integrated stack
+
+Stop the demo with **Ctrl+C** first. Both modes use port 8080.
+
+| Mode | Storage | Access | Alerts |
+| --- | --- | --- | --- |
+| Python demo | Temporary SQLite | Loopback, no key | Simulated queue |
+| Docker Compose | MySQL for telemetry, separate n8n volume | Operator key and ingestion key | Optional Telegram bot through n8n |
 
 **Upgrading an existing installation?** Back up your MySQL data, exported workflows, credentials and n8n encryption key before switching. The new Compose file uses fresh `telemetry` and `automation` volumes. It leaves the old volumes alone. Past readings, tickets and accounts are not imported automatically. Keep your old configuration for rollback. Avoid deleting volumes. The original screenshots in the repository show the earlier workflow.
 
@@ -47,10 +93,20 @@ The setup command creates a private, ignored `.env` and refuses to overwrite an 
 | INGEST_KEY | Sensor webhook, Score batch |
 | ADMIN_KEY | Claim alert, Confirm delivery |
 
-In **Notify maintenance**, configure a Telegram bot credential and replace `REPLACE_WITH_CHAT_ID` with a chat the bot can reach. To run without Telegram, disable **Every minute** before publishing. Pending alerts remain queued for active tickets. Publish the workflow and test it with your ingestion key in the shell environment.
+In **Notify maintenance**, configure a Telegram bot credential and replace `REPLACE_WITH_CHAT_ID` with a chat the bot can reach. To run without Telegram, disable **Every minute** before publishing. Pending alerts remain queued for active tickets. Publish the workflow. Docker Compose reads `.env` automatically, but your terminal may still need the key. From the repository root, choose the example for your shell. Both examples read only the generated ingestion key.
+
+**Bash**
 
 ```sh
+INGEST_KEY=$(sed -n 's/^INGEST_KEY=//p' .env)
 curl -H "X-API-Key: $INGEST_KEY" -H "Content-Type: application/json" --data-binary "@postman/sample-payload.json" http://localhost:5678/webhook/pm-ingest
+```
+
+**Windows PowerShell**
+
+```powershell
+$key = ((Get-Content .env | Where-Object { $_ -match '^INGEST_KEY=' }) -split '=', 2)[1]
+curl.exe -H "X-API-Key: $key" -H "Content-Type: application/json" --data-binary "@postman/sample-payload.json" http://localhost:5678/webhook/pm-ingest
 ```
 
 Use `/webhook-test/pm-ingest` only while listening for a test event in the editor. If the webhook fails, check `docker compose logs agent n8n` and [service health](http://127.0.0.1:8080/health). The agent initializes [its own tables](sql/schema.sql) at startup. n8n stores its internal state separately. MySQL has no published host port.
