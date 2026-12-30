@@ -2,7 +2,7 @@
 
 [![Maintenance checks](https://github.com/Manavv007/predictive-maintenance-agent-n8n/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Manavv007/predictive-maintenance-agent-n8n/actions/workflows/checks.yml)
 
-[Quick demo](#try-it-in-a-minute) · [Trigger a ticket](#trigger-a-ticket) · [Docker setup](#run-the-integrated-stack) · [API and scoring](#what-happens-to-a-reading) · [Tests](#verification)
+[Quick demo](#try-it-in-a-minute) · [Trigger a ticket](#trigger-a-ticket) · [Docker setup](#run-the-integrated-stack) · [API and scoring](#what-happens-to-a-reading) · [Benchmarks](#benchmarks) · [Tests](#verification)
 
 Detect unusual machine readings, investigate the trend and track the repair in one place. n8n accepts sensor batches and delivers Telegram notifications. A Python service scores each sensor separately and commits samples, tickets and pending alerts together in MySQL.
 
@@ -160,6 +160,203 @@ Repeated anomalies increment the active ticket's hit count. The ticket keeps the
 | POST /v1/alerts/sent | Admin | Send the returned `lease` in a JSON object after delivery |
 
 **Scope.** This is a local condition-monitoring prototype. It does not estimate remaining useful life. Validate thresholds on labeled equipment history before relying on alerts. Persistent shifts stay outside the baseline, so use a new sensor ID after recalibration. Writes serialize through a database lock and history grows without automatic deletion. Dashboard counts reflect the displayed data. Before external deployment, add a hardened HTTP server, TLS, rate limits, per-user permissions, retention and backups. Pin tested container digests for repeatable deployments.
+
+## Benchmarks
+
+**How well does the agent detect faults, and what happens when the same reading arrives twice?** The December 2026 sandbox evaluation replayed 404,410 public sensor values and tested the local API separately.
+
+| Question | Result | What it means |
+|---|---:|---|
+| How many fault timestamps did the agent flag? | **80.23% recall** | It caught 10,484 of 13,067 labeled pump fault timestamps. |
+| How often did flags match a fault? | **45.61% precision** | More than half of flagged timestamps fell outside labeled faults. |
+| How quickly did the API ingest data? | **789 requests/s** | Four local clients, one sensor per request, 10.71 ms p95 latency. |
+| What happened during concurrent retries? | **1 write in 500 submissions** | The other 499 requests returned the stored result. |
+
+> [!IMPORTANT]
+> Use these alerts for investigation. On a separate healthy pump recording, the agent flagged **5,564 of 9,405 timestamps**. Ticket grouping reduced those flags to five tickets, but an operator would still have received unnecessary work.
+
+Tested [revision 985f12a](https://github.com/Manavv007/predictive-maintenance-agent-n8n/tree/985f12ac108990214a7b2f18ba6cc09f419b513e) with Python 3.12.16 and SQLite. The public datasets were [SKAB pump experiments](https://github.com/waico/SKAB/tree/b2c0d46c2971dcbfe71e26087b6d231998bb91c2/data) and [NAB temperature recordings](https://github.com/numenta/NAB/tree/ea702d75cc2258d9d7dd35ca8e5e2539d71f3140/data/realKnownCause). The measurements cover anomaly detection and local ingestion. They do not establish remaining useful life, production capacity or Telegram delivery.
+
+<details>
+<summary><strong>01 · Pump faults, detection delay and ticket quality</strong></summary>
+
+Each of 34 experiments started with a fresh history. The agent processed eight channels in time order, including warm-up. A timestamp counted as flagged if any channel triggered. Replaying the same data through SQLite reproduced the detector counts.
+
+| Ground truth | Flagged | Clear | Total |
+|---|---:|---:|---:|
+| Fault | 10,484 | 2,583 | 13,067 |
+| Normal | 12,504 | 11,830 | 24,334 |
+| Total | 22,988 | 14,413 | 37,401 |
+
+| Metric | Estimate | 95% bootstrap interval |
+|---|---:|---:|
+| Precision | 45.61% | 43.16–47.92% |
+| Recall | 80.23% | 73.72–86.25% |
+| F1, the harmonic mean of precision and recall | 58.16% | 54.88–61.17% |
+
+Accuracy was 59.66% and the false positive rate was 51.38%. Averaging F1 equally across runs gave 57.25%. The intervals use 10,000 resamples of whole experiments to keep neighboring readings together.
+
+**Timing matters.** A fresh alarm starts when a clear timestamp becomes flagged. An alarm already active at fault onset earns no credit unless a new one starts during the fault. The median delay was **1.5 seconds among 28 detected episodes**. Six episodes had no fresh alarm.
+
+To check how often alarms could overlap faults by chance, we shifted each run’s alarm pattern by a random offset, wrapping around at the end. Across 1,000 repetitions, the high alarm frequency alone produced substantial overlap.
+
+| Time allowed after onset | Observed hits out of 34 | Average after shifting | Central 95% of shifted counts |
+|---|---:|---:|---:|
+| First 10 samples | 28 | 25.68 | 21–30 |
+| First 60 samples | 28 | 27.85 | 23–31 |
+| Entire fault | 28 | 33.13 | 32–34 |
+
+These results give little evidence of reliable early warning. An alarm can overlap a fault simply because the detector fires frequently.
+
+**What reached the queue?** No operator resolved tickets during replay. Tickets are per sensor, while the table above counts machine timestamps.
+
+| Action | Total | During labeled faults | Runs with action during a fault |
+|---|---:|---:|---:|
+| New tickets | 162 | 29 | 19/34 |
+| Notifications queued | 282 | 53 | 28/34 |
+
+The separate healthy recording produced five tickets and ten queued notifications. An earlier open ticket can absorb later hits without creating a new ticket.
+
+</details>
+
+<details>
+<summary><strong>02 · Seven detection strategies and the cost of fewer alarms</strong></summary>
+
+Only the first row describes the tested repository version. The other six are sandbox experiments. **Healthy flags** counts timestamps in the separate 9,405-sample healthy run. **False starts** counts alarms beginning outside faults in the 34 labeled runs.
+
+| Strategy | Precision | Recall | F1 | Fresh hits | False starts | Healthy flags |
+|---|---:|---:|---:|---:|---:|---:|
+| **Repository detector** | 45.61% | 80.23% | 58.16% | 28/34 | 5,161 | 5,564 |
+| Two sensors at once | 71.17% | 39.60% | 50.88% | 33/34 | 1,407 | 1,082 |
+| Four of five machine readings | 58.99% | 69.09% | 63.64% | 28/34 | 1,365 | 3,295 |
+| Fixed baseline | 70.97% | 72.09% | 71.53% | 33/34 | 983 | 8,084 |
+| Fixed baseline with confirmation | 75.32% | 63.33% | 68.81% | 32/34 | 150 | 7,946 |
+| Per-sensor confirmation | **89.92%** | 46.61% | 61.39% | 20/34 | 8 | **56** |
+| Shift detection with confirmation | 65.70% | **86.86%** | **74.81%** | 20/34 | 47 | 1,383 |
+
+The fixed baseline uses the first 100 readings, all labeled normal in these runs, and a three-standard-deviation threshold with a scale floor. The final two alternatives freeze a rolling 100-reading reference during active alarms. They check repeated deviations per sensor. The last also checks the sum of recent signed deviations.
+
+**Why keep testing?** The highest F1 came with eight fewer fresh detections. False positive timestamps fell from 12,504 to 5,925, but an alarm that stays active can hide a new fault. Per-sensor confirmation flagged only 0.60% of the healthy recording and missed over half the fault timestamps.
+
+| Experimental strategy | 95% interval for F1 | Paired F1 change vs repository, percentage points |
+|---|---:|---:|
+| Per-sensor confirmation | 47.24–72.90% | +3.23 (−8.31 to +12.48) |
+| Shift detection with confirmation | 69.16–79.98% | +16.65 (+12.17 to +21.07) |
+
+The alternatives used different warm-up rules and were developed after examining these experiments. Independent equipment data is needed before choosing a replacement.
+
+</details>
+
+<details>
+<summary><strong>03 · Which sensors triggered the most false alarms?</strong></summary>
+
+Each sensor is compared with the same machine-level labels. A fault may affect only some channels. Multiple sensors can flag the same timestamp.
+
+| Sensor | Precision | Recall | False positive timestamps |
+|---|---:|---:|---:|
+| Pressure | 37.64% | 45.04% | 9,751 |
+| Current | 36.00% | 11.97% | 2,781 |
+| Volume flow rate | 80.32% | 40.64% | 1,301 |
+| Accelerometer 1 | 78.46% | 15.14% | 543 |
+| Accelerometer 2 | 87.77% | 12.90% | 235 |
+| Thermocouple | 80.08% | 6.24% | 203 |
+| Voltage | 3.85% | 0.02% | 50 |
+| Temperature | No flags | 0% | 0 |
+
+Pressure is the first channel to investigate for calibration across normal operating conditions.
+
+</details>
+
+<details>
+<summary><strong>04 · Temperature failures and baseline recovery</strong></summary>
+
+This custom audit uses NAB’s [published windows](https://github.com/numenta/NAB/blob/ea702d75cc2258d9d7dd35ca8e5e2539d71f3140/labels/combined_windows.json). The windows allow timing tolerance around reference events. They do not describe exact fault duration. These results are separate from official NAB leaderboard scores.
+
+| Recording | Readings | Flagged | Windows with fresh starts | Starts outside windows | Longest alarm, readings |
+|---|---:|---:|---:|---:|---:|
+| Machine temperature | 22,695 | 19,778 | 4/4 | 52/60 | 5,732 |
+| Ambient temperature | 7,267 | 214 | 1/2 | 42/47 | 46 |
+
+Only two of the four machine windows had an alarm start before the reference time. The detector excludes flagged readings from its baseline, so a sustained shift can leave the reference stuck at an earlier operating level.
+
+| Experiment including flagged readings in history | Total flags | Longest alarm | Alarm starts |
+|---|---:|---:|---:|
+| Machine | 19,778 → 819 | 5,732 → 27 | 60 → 261 |
+| Ambient | 214 → 60 | 46 → 6 | 47 → 32 |
+
+Allowing every reading into the baseline shortened alarms but increased machine alarm starts more than fourfold. Controlled recalibration warrants testing.
+
+</details>
+
+<details>
+<summary><strong>05 · API throughput, batching and tail latency</strong></summary>
+
+All **7,400 measured requests** succeeded, carrying 39,600 sensor values. Each case used one machine, 100 warm-up requests and a new local HTTP connection per request. Each client waited for a response before sending its next request. The p95 column shows the time within which 95% of requests completed.
+
+| Sensors/request | Clients | Requests | Requests/s | Values/s | Median ms | p95 ms | p99 ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 1,500 | 707.9 | 708 | 1.29 | 1.77 | 3.65 |
+| 1 | 4 | 1,500 | 788.9 | 789 | 3.42 | 10.71 | 55.22 |
+| 1 | 16 | 1,500 | 754.6 | 755 | 4.95 | 80.79 | 231.61 |
+| 1 | 32 | 1,500 | 739.6 | 740 | 9.98 | 180.57 | 535.49 |
+| 8 | 4 | 1,000 | 397.4 | 3,179 | 2.39 | 43.22 | 131.88 |
+| 64 | 4 | 400 | 78.7 | 5,037 | 12.10 | 341.67 | 843.83 |
+
+Batching improved values per second. More clients increased the wait for slower requests without improving throughput beyond four clients in this run. A separate 500-request sequential pilot measured 796 requests/s, 1.23 ms median and 1.50 ms p95.
+
+These short, single-host demo runs exclude n8n, MySQL, Telegram and external network latency. They do not measure sustained production capacity.
+
+</details>
+
+<details>
+<summary><strong>06 · Retry safety, crash recovery and ticket lifecycle</strong></summary>
+
+| Test | Observed result |
+|---|---|
+| 500 identical submissions from 16 clients | One original write and 499 replays |
+| Same event ID with changed payload | HTTP 409, as expected |
+| 20 forced writer exits before commit | All 20 left no partial rows and passed SQLite integrity checks |
+| Previously committed event after restart | All 20 retries returned the original decision |
+| 100 batches with a conflict on the second reading | All 100 rolled back the first reading |
+| 100 consecutive anomalous readings on one stream | One ticket and one queued notification |
+| 100 sequential retries | All returned stored results without duplicate readings |
+| Severity increased after acknowledgement | Same ticket reopened and a new alert was queued |
+| Worker reclaimed an alert | Old lease rejected and new confirmation accepted |
+| Ticket resolved and another anomaly arrived | Pending delivery stopped and a new incident opened |
+
+The crash tests terminated a process before commit. Power loss and actual message delivery remain untested.
+
+</details>
+
+<details>
+<summary><strong>07 · Synthetic faults, slow drift and healthy noise</strong></summary>
+
+The initial test used 100 runs per scenario with Gaussian noise, 150 healthy readings before each fault and matched random seeds across scenarios. Here σ means the standard deviation of the generated noise. A hit means at least one flag during the fault, including flags that may have started earlier.
+
+| Injected change | Runs with a flag | Median first flagged reading among hits | Flagged fault readings |
+|---|---:|---:|---:|
+| Sustained +4σ | 100/100 | 1 | 1,604/2,000 |
+| Sustained −4σ | 100/100 | 1 | 1,609/2,000 |
+| Single +5σ spike | 97/100 | 1 | 97/100 |
+| Drift of +0.30σ per reading | 100/100 | 8 | 974/2,000 |
+| Drift of +0.06σ per reading | 91/100 | 34 | 366/10,000 |
+
+For the two sustained shifts, the last 50 healthy readings and 20 fault readings per run gave **98.35% precision, 80.33% recall and 88.43% F1**. Accuracy was 93.99% and specificity was 99.46%. Counts were 3,213 true positives, 54 false positives, 787 false negatives and 9,946 true negatives. The two directions reused the same healthy prefixes.
+
+Slow drift illustrates why a single hit can overstate performance. Only 3.66% of degraded readings triggered a flag, and 43 of 100 matched healthy controls also triggered at least once over 100 readings. Only two fault readings across the five scenarios triggered the EWMA rule after the Z-score check.
+
+**Longer healthy runs.** Each noise pattern used 50 streams with 100 warm-up and 1,000 scored readings each, for 220,000 total inputs.
+
+| Healthy signal | Flags per 50,000 scored readings | Alarm starts | Streams with any flag |
+|---|---:|---:|---:|
+| Gaussian noise | 225 | 223 | 49/50 |
+| Correlated noise | 592 | 261 | 50/50 |
+| Heavy-tailed noise | 2,026 | 1,938 | 50/50 |
+| Cyclic variation | 794 | 751 | 50/50 |
+
+Even a low false positive rate per reading can generate frequent alerts over a long monitoring period.
+
+</details>
 
 ## Verification
 
