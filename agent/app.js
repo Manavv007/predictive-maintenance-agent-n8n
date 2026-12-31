@@ -86,6 +86,8 @@ async function refresh(action) {
     state = await request('/v1/overview');
     $('form').hidden = $('[role=alert]').hidden = true;
     $('#panel').hidden = false;
+    showBaselines(state.baselines);
+    showGroups(state.groups);
     const streams = state.quality || [];
     $('#quality').hidden = !streams.length;
     $('#quality-list').replaceChildren(...streams.map(s => {
@@ -121,3 +123,68 @@ request('/health').then(info=>{
   else $('form').hidden = false;
 }).catch(()=> $('#mode').textContent='Service unavailable');
 setInterval(()=>{ if (!$('#panel').hidden && !document.hidden && document.activeElement === document.body) refresh(); },10000);
+
+
+function showBaselines({streams, history}) {
+  $('#baselines').hidden = !streams.length;
+  const label = s => [s.machine_id, s.sensor, s.operating_state].join(' / ');
+  $('#baseline-list').replaceChildren(...streams.map(s => {
+    const row = document.createElement('p');
+    const status = s.reference == null ? 'Learning '+s.count+'/100' :
+      s.review_required ? 'Review sustained shift' : s.alarm ? 'Shift' :
+      s.verified ? 'Verified reference' : 'Provisional reference';
+    row.textContent = label(s)+' · v'+s.version+' · '+status+' · reference '+num(s.reference)+
+      ' · current baseline '+num(s.center)+' · drift '+num(s.drift_z)+' σ ';
+    if (s.reference != null) {
+      for (const action of ['verify','reset']) {
+        const button = document.createElement('button');
+        button.textContent = action === 'verify' ? 'Verify' : 'Reset';
+        button.onclick = async () => {
+          const reason = prompt('Reason to '+action+' '+label(s)+'?');
+          if (!reason || !confirm('Confirm equipment is healthy and '+action+' this reference?')) return;
+          try {
+            await request('/v1/baselines', {...s, action, reason, confirmed_healthy:true});
+            await refresh();
+          } catch (error) {
+            alert(error.message);
+          }
+        };
+        row.append(' ', button);
+      }
+    }
+    return row;
+  }));
+  $('#baseline-history').replaceChildren(...history.map(h => {
+    const line = document.createElement('p');
+    line.textContent = new Date(h.at).toLocaleString()+' · '+label(h.before)+' · '+h.action+
+      ' v'+h.before.version+' → v'+h.version+' · previous reference '+num(h.before.reference)+' · '+h.reason;
+    return line;
+  }));
+}
+
+
+function showGroups(groups) {
+  $('#groups').hidden = groups.length === 0;
+  const list = $('#group-list');
+  list.replaceChildren();
+  for (const group of groups) {
+    const title = document.createElement('h3');
+    title.textContent = group.machine_id+' · '+group.profile+' · v'+group.version;
+    list.append(title);
+    for (const s of group.states || []) {
+      const line = document.createElement('p');
+      let status = 'Learning · '+s.remaining+' samples remaining';
+      if (s.status === 'incomplete') status = 'Unavailable · '+s.unavailable.join(', ');
+      if (s.status === 'scored') {
+        status = s.persistent ? 'Persistent deviation' : s.anomaly ? 'Deviation' : 'Within limits';
+        const top = Object.entries(s.residual).sort((a,b) => b[1]-a[1])[0];
+        status += ' · '+Object.entries(s.ratios).map(([k,v]) => k+' '+num(v)+'×').join(' · ');
+        if (top[1] > 0.001) status += ' · Largest PCA residual '+top[0];
+        if (s.broken.length) status += ' · Check '+s.broken.slice(0,3).map(p => p.join(' / ')).join(', ');
+      }
+      line.textContent = s.operating_state+' · '+clock(s.ts)+' · '+status;
+      list.append(line);
+    }
+    if (!group.states) list.append('Waiting for synchronized measurements');
+  }
+}

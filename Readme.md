@@ -516,3 +516,144 @@ A method can trigger once in every episode while missing most fault timestamps.
 These experiments reuse the development recordings, with different warm-ups.
 No alternative yet warrants replacing the default. The earlier offline shift
 prototype is a separate algorithm.
+
+## Phase 4 · Operating baselines
+
+Enable the experimental adaptive method by posting a complete sensor policy to
+`/v1/sensors` with the admin key. Preserve any existing quality limits.
+
+```json
+{"machine_id":"motor","sensor":"temperature","unit":"°C",
+ "detector":{"method":"adaptive","idle_pct":15,"high_pct":80}}
+```
+
+Send the operating context at the top level of the ingestion batch.
+
+```json
+{"machine_id":"motor","load_pct":85,"readings":[{"sensor":"temperature","unit":"°C","value":72}]}
+```
+
+* Explicit `operating_state` takes precedence. Options are offline, startup,
+  idle, normal, high, shutdown and maintenance. Otherwise zero load means
+  offline, positive load below idle_pct means idle and load at or above
+  high_pct means high. Missing load defaults to normal. Supply a trustworthy
+  load signal. The algorithm cannot infer machine load from temperature alone.
+* Each machine, sensor and state starts with 100 quality-approved observations.
+  No adaptive alarm fires during learning. Commission only on known healthy
+  operation. The initial reference is provisional until reviewed. Returning to
+  a state restores its saved history, including across restarts.
+* A ten-reading clipped mean detects shifts against a center blending 30 and
+  up to 200 accepted values. Center movement is bounded to one commissioning
+  standard deviation. Noise scale is bounded to 1–1.5 times the initial scale.
+  Shift alarms freeze adaptation. Large individual outliers also stay out of
+  the learned history. The recent window still tracks recovery. Upper/lower
+  sensitivity multipliers and min_effect are supported. This smoothed detector
+  can miss isolated spikes. It is unsuitable for emergency protection.
+* Drift is the last 30 observations' mean deviation from commissioning in
+  reference standard deviations. After 30 consecutive alarms the dashboard
+  requests review. No prolonged shift becomes healthy by timeout.
+* The dashboard and admin GET /v1/baselines show per-state references,
+  status and the latest 100 calibration actions. Verify marks the current
+  reference reviewed. Reset starts a new 100-reading reference after maintenance.
+  Neither closes tickets. POST /v1/baselines requires machine_id, sensor,
+  operating_state, version and count from the current snapshot, plus action
+  (verify or reset), confirmed_healthy=true and a reason. Stale approvals return
+  409. Pause ingestion for a stable review on fast streams. Approvals use the
+  shared operator key and do not establish individual identity.
+* Migration 3 adds state and audit tables. Existing policies are unchanged.
+  Changing the method away from adaptive preserves state for later reuse.
+
+### Replay and limitations
+
+Run `python -m benchmarks.data` then `python -m benchmarks.adaptive`.
+The output is in `.bench/adaptive.json`. No operating labels were inferred
+from fault annotations. All public recordings use one state per stream.
+
+| Metric | Existing default | Adaptive |
+|---|---:|---:|
+| SKAB F1 | 58.16% | 74.19% |
+| Precision | 45.61% | 69.63% |
+| Recall | 80.23% | 79.38% |
+| Fresh detections | 28/34 | 29/34 |
+| Median delay among detections | 1.5 s | 38 s |
+| False starts in labeled runs | 5,161 | 41 |
+| Healthy timestamps flagged | 5,564/9,405 | 8,165/9,405 |
+| Longest NAB machine alarm | 5,732 readings | 699 readings |
+| Longest NAB ambient alarm | 46 readings | 136 readings |
+
+A smaller count of alarm starts can hide a prolonged alarm. The longest healthy
+alarm lasted 7,938 readings. These results support supervised testing only.
+State switching is tested synthetically. Public results do not establish its
+benefit on assets with known load changes. The default remains unchanged.
+
+## Phase 5 · Sensor relationships
+
+Use an optional machine group to check whether individually plausible readings
+still make sense together. These scores run in parallel with equipment detection.
+They do not create tickets, suppress alarms or change the existing scorer.
+
+1. Register each channel and canonical unit with POST /v1/sensors.
+2. Create a group with the operator key, using actual sensor IDs in a fixed order.
+
+```sh
+curl -H "X-API-Key: $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"machine_id":"Pump-01","profile":"pump","sensors":["pressure","flow","current","vibration"]}' \
+  http://127.0.0.1:8080/v1/groups
+```
+
+3. Submit all selected measurements in one ingestion batch. The first 100 complete
+   batches per operating state must represent healthy operation. Monitoring starts
+   with batch 101. An absent or quarantined channel skips the group decision and
+   clears lag and persistence memory. No stale readings are substituted.
+4. Inspect the dashboard or GET /v1/groups with the operator key. The ingestion
+   response includes multivariate for configured machines. Group results are
+   advisory, including when the existing detector independently opens tickets.
+
+One group per machine accepts 2–12 channels. GET /v1/groups lists suggested names
+for pump, motor, fan, compressor, hydraulic and bearing profiles. Omitting sensors
+uses the template. Templates do not supply engineering limits. Explicit operating_state
+takes priority over load_pct. Group load boundaries are 15% and 80%. Send the
+state explicitly when using custom sensor boundaries. Missing context means normal.
+Changing a group requires reset=true and its current version. This discards that
+machine's group references across states. Equipment history remains intact.
+
+### Reading the diagnostics
+
+* PCA retains at least 90% of commissioning variance. T² measures departures
+  along retained components. SPE measures reconstruction error. Sensor residuals
+  sum to SPE and help prioritize investigation, without establishing causality.
+* Squared Mahalanobis distance uses covariance plus 0.1 times the identity.
+  Linear MSET uses the same regularization to reconstruct the standardized
+  measurements. These related statistics are not independent votes.
+* Pair indices are zero-based positions in sensors. The API exposes Pearson,
+  tie-aware Spearman and both one-sample lag correlations. Lag is measured
+  between consecutive complete samples within a state, not in seconds.
+  Strong linear or lagged relationships (absolute correlation ≥0.8) are checked
+  against a four-residual-scale limit. Constant channels have null correlations.
+* Each ratio divides the statistic by the larger of a numerical floor and
+  1.25 times its maximum commissioning score. These are heuristic thresholds.
+  Two exceeded limits or a broken relationship raise an advisory. Four positive
+  decisions in the last five set persistent. Review the measurements before acting.
+
+Migration 4 adds pm_groups and pm_vectors. The model stays fixed until an
+explicit reset. Review commissioning quality before relying on diagnostics.
+
+### Public pump results
+
+Run `python -m benchmarks.data --dataset skab`, then
+`python -m benchmarks.multivariate`. Inspect `.bench/multivariate.json`
+for per-run counts and intervals. Warm-up is included. Each stream uses a
+single operating state because the recordings have no verified load labels.
+
+| Method | Precision | Recall | F1 | Fresh hits /34 | Healthy flags /9,405 |
+|---|---:|---:|---:|---:|---:|
+| Hotelling T² | 83.62% | 56.71% | 67.58% | 34 | 4,561 |
+| PCA SPE | 56.94% | 52.21% | 54.47% | 31 | 8,720 |
+| Squared Mahalanobis | 58.79% | 84.59% | 69.37% | 27 | 8,888 |
+| Linear MSET | 57.26% | 66.13% | 61.37% | 28 | 8,929 |
+| Combined advisory | 60.55% | 80.90% | 69.26% | 29 | 8,873 |
+| Four of five | 62.15% | 75.50% | 68.18% | 27 | 8,831 |
+
+T² produced 466 false starts on labeled runs. Even 34 fresh hits do not
+demonstrate early warning. None of these methods beat Phase 4's 74.19% F1.
+The high healthy flag counts rule out automatic promotion.

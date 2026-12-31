@@ -34,8 +34,14 @@ def register(q, body):
         raise Invalid('Supply both reference and max_bias')
     if 'detector' in body:
         policy = body['detector']
-        if (not isinstance(policy, dict) or policy.get('method') not in METHODS + ('anchored',)
-                or policy.keys() - {'method','upper','lower','min_effect'}):
+        extra = set()
+        if isinstance(policy, dict) and policy.get('method') == 'adaptive':
+            extra = {'idle_pct','high_pct'}
+            idle, high = policy.get('idle_pct',15), policy.get('high_pct',80)
+            if not all(type(v) in (int,float) for v in (idle,high)) or not 0 < idle < high <= 100:
+                raise Invalid('Expected 0 < idle_pct < high_pct <= 100')
+        if (not isinstance(policy, dict) or policy.get('method') not in METHODS + ('anchored','adaptive')
+                or policy.keys() - extra - {'method','upper','lower','min_effect'}):
             raise Invalid('Invalid statistical detector')
         for k in ('upper','lower','min_effect'):
             v = policy.get(k, 1)

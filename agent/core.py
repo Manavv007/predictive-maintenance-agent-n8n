@@ -90,17 +90,21 @@ def ingest(query, body, detector: Detector = detect):
         if last and (last['unit'] != unit or last['ts'] > stamp):
             raise Conflict(f'{sensor} requires consistent units and chronological data')
         policy = quality.pop('detector', None) if quality else None
-        # Rolling alternatives need the recent alarm sequence to measure persistence.
-        condition = '' if policy else 'AND severity IS NULL'
-        rows = query(f"""SELECT metric FROM pm_samples WHERE machine=? AND sensor=?
-                         {condition} ORDER BY id DESC LIMIT ?""", *stream, DEFAULTS.history).fetchall()
-        history = [r['metric'] for r in reversed(rows)]
-        if policy and policy['method'] == 'anchored':
-            ref = query("""SELECT metric FROM pm_samples WHERE machine=? AND sensor=?
-                           ORDER BY id LIMIT 100""", *stream).fetchall()
-            result = anchored([r['metric'] for r in ref], history, value, policy)
+        if policy and policy['method'] == 'adaptive':
+            from .adaptive import score
+            result = score(query, stream, body, value, policy, stamp)
         else:
-            result = decide(history, value, policy) if policy else dict(detector(history, value))
+            # Rolling alternatives need the recent alarm sequence to measure persistence.
+            condition = '' if policy else 'AND severity IS NULL'
+            rows = query(f"""SELECT metric FROM pm_samples WHERE machine=? AND sensor=?
+                             {condition} ORDER BY id DESC LIMIT ?""", *stream, DEFAULTS.history).fetchall()
+            history = [r['metric'] for r in reversed(rows)]
+            if policy and policy['method'] == 'anchored':
+                ref = query("""SELECT metric FROM pm_samples WHERE machine=? AND sensor=?
+                               ORDER BY id LIMIT 100""", *stream).fetchall()
+                result = anchored([r['metric'] for r in ref], history, value, policy)
+            else:
+                result = decide(history, value, policy) if policy else dict(detector(history, value))
         if quality:
             result['quality'] = quality
         severity = result['severity']
@@ -114,7 +118,11 @@ def ingest(query, body, detector: Detector = detect):
             record_incident(query, result, sample)
         results.append(result)
 
+    from .groups import score as score_group
     response = dict(event_id=event, replayed=False, results=results)
+    advisory = score_group(query, body, results, stamp)
+    if advisory:
+        response['multivariate'] = advisory
     if event:
         query('INSERT INTO pm_batches VALUES (?,?,?)', event, digest, json.dumps(response))
     return response

@@ -36,6 +36,27 @@ def check():
                 page.locator('#streams button').last.click()
                 expect(page.locator('select')).to_have_value('Pump-07 / temperature')
                 assert page.evaluate('document.body.scrollWidth') <= 375
+                from agent.service import dispatch
+                dispatch(store, '/v1/sensors', True, dict(machine_id='Test',sensor='probe',unit='V',
+                                                         detector=dict(method='adaptive')))
+                for _ in range(100):
+                    dispatch(store, '/v1/ingest', True, dict(machine_id='Test',load_pct=90,
+                             readings=[dict(sensor='probe',unit='V',value=12)]))
+                page.reload()
+                expect(page.locator('#baseline-list')).to_contain_text('Test / probe / high')
+                page.on('dialog', lambda dialog: dialog.accept('Checked') if dialog.type == 'prompt'
+                        else dialog.accept())
+                page.get_by_role('button', name='Verify', exact=True).click()
+                expect(page.locator('#baseline-list')).to_contain_text('Verified reference')
+                page.get_by_role('button', name='Reset', exact=True).click()
+                expect(page.locator('#baseline-list')).to_contain_text('Learning 0/100')
+                expect(page.locator('#baseline-history')).to_contain_text('Checked')
+                dispatch(store,'/v1/sensors',True,dict(machine_id='Test',sensor='aux',unit='V'))
+                dispatch(store,'/v1/groups',True,dict(machine_id='Test',sensors=['probe','aux']))
+                dispatch(store,'/v1/ingest',True,dict(machine_id='Test',
+                         readings=[dict(sensor='probe',unit='V',value=12)]))
+                page.reload()
+                expect(page.locator('#group-list')).to_contain_text('Unavailable · aux')
                 assert not errors, errors
             finally:
                 browser.close()
