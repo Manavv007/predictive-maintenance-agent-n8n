@@ -39,7 +39,16 @@ def baselines(query, sqlite):
         id {identity}, payload TEXT NOT NULL)""" + engine)
 
 
-VERSIONS = (initial, sensor_quality, baselines)
+def groups(query, sqlite):
+    engine = '' if sqlite else ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
+    query("""CREATE TABLE IF NOT EXISTS pm_groups (
+        machine VARCHAR(50) PRIMARY KEY, config TEXT NOT NULL)""" + engine)
+    query("""CREATE TABLE IF NOT EXISTS pm_vectors (
+        machine VARCHAR(50) NOT NULL, mode_id VARCHAR(20) NOT NULL,
+        payload TEXT NOT NULL, PRIMARY KEY(machine,mode_id))""" + engine)
+
+
+VERSIONS = (initial, sensor_quality, baselines, groups)
 
 
 def migrate(query, sqlite):

@@ -27,7 +27,7 @@ class FoundationTests(unittest.TestCase):
             with Store(self.path).transaction() as q:
                 self.assertTrue(ingest(q, body)['replayed'])
                 self.assertEqual(q('SELECT count(*) FROM pm_samples').fetchone()[0], 1)
-                self.assertEqual(q('SELECT count(*) FROM pm_migrations').fetchone()[0], 3)
+                self.assertEqual(q('SELECT count(*) FROM pm_migrations').fetchone()[0], 4)
         with self.store.transaction() as q:
             q('INSERT INTO pm_migrations VALUES (99)')
         with self.assertRaises(RuntimeError):

@@ -87,6 +87,7 @@ async function refresh(action) {
     $('form').hidden = $('[role=alert]').hidden = true;
     $('#panel').hidden = false;
     showBaselines(state.baselines);
+    showGroups(state.groups);
     const streams = state.quality || [];
     $('#quality').hidden = !streams.length;
     $('#quality-list').replaceChildren(...streams.map(s => {
@@ -159,4 +160,31 @@ function showBaselines({streams, history}) {
       ' v'+h.before.version+' → v'+h.version+' · previous reference '+num(h.before.reference)+' · '+h.reason;
     return line;
   }));
+}
+
+
+function showGroups(groups) {
+  $('#groups').hidden = groups.length === 0;
+  const list = $('#group-list');
+  list.replaceChildren();
+  for (const group of groups) {
+    const title = document.createElement('h3');
+    title.textContent = group.machine_id+' · '+group.profile+' · v'+group.version;
+    list.append(title);
+    for (const s of group.states || []) {
+      const line = document.createElement('p');
+      let status = 'Learning · '+s.remaining+' samples remaining';
+      if (s.status === 'incomplete') status = 'Unavailable · '+s.unavailable.join(', ');
+      if (s.status === 'scored') {
+        status = s.persistent ? 'Persistent deviation' : s.anomaly ? 'Deviation' : 'Within limits';
+        const top = Object.entries(s.residual).sort((a,b) => b[1]-a[1])[0];
+        status += ' · '+Object.entries(s.ratios).map(([k,v]) => k+' '+num(v)+'×').join(' · ');
+        if (top[1] > 0.001) status += ' · Largest PCA residual '+top[0];
+        if (s.broken.length) status += ' · Check '+s.broken.slice(0,3).map(p => p.join(' / ')).join(', ');
+      }
+      line.textContent = s.operating_state+' · '+clock(s.ts)+' · '+status;
+      list.append(line);
+    }
+    if (!group.states) list.append('Waiting for synchronized measurements');
+  }
 }

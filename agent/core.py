@@ -118,7 +118,11 @@ def ingest(query, body, detector: Detector = detect):
             record_incident(query, result, sample)
         results.append(result)
 
+    from .groups import score as score_group
     response = dict(event_id=event, replayed=False, results=results)
+    advisory = score_group(query, body, results, stamp)
+    if advisory:
+        response['multivariate'] = advisory
     if event:
         query('INSERT INTO pm_batches VALUES (?,?,?)', event, digest, json.dumps(response))
     return response
