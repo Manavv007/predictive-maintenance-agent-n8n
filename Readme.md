@@ -404,3 +404,50 @@ fresh creation, legacy upgrades, repeat startup and interruption. Back up before
 upgrades and use one migration writer. MySQL DDL may commit implicitly.
 Restore a verified backup for rollback. Run `python -m unittest -v` before
 submitting changes and document any deliberate baseline change.
+
+## Sensor quality
+
+Register a stream with the admin key before enabling quality checks. Unregistered
+streams keep their original scoring, unit and ordering rules. The demo accepts
+these calls on localhost without keys.
+
+```sh
+curl -H "X-API-Key: $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"machine_id":"oven","sensor":"probe","unit":"°C","min":0,"max":200,"interval_s":10,"tolerance":0.25,"max_rate":2,"freeze_count":6}' \
+  http://127.0.0.1:8080/v1/sensors
+curl -H "X-API-Key: $ADMIN_KEY" http://127.0.0.1:8080/v1/quality
+```
+
+POST replaces the entire rule set for one machine and sensor. Keep its canonical
+unit fixed. Send only machine_id, sensor and unit to remove optional thresholds.
+Counters and history survive configuration changes. Configure limits from
+verified sensor specifications. These example values are illustrative.
+
+| Setting | Interpretation |
+|---|---|
+| min, max | Inclusive instrument range in canonical units |
+| max_rate | Maximum absolute change per second since the last accepted reading |
+| freeze_count | Quarantine from this many consecutive equal accepted/candidate values until the reading changes |
+| interval_s, tolerance | Expected seconds between arrivals by sample timestamp, with fractional tolerance (default 25%) |
+| reference, max_bias | Optional paired calibration check against a known stable reference, not automatic diagnosis of gradual drift |
+
+Compatible °C/°F, Pa/kPa/bar and mm/s/m/s readings are normalized before
+validation. Range, rate, reference, freeze, incompatible units and repeated or
+older explicit timestamps quarantine that reading. Use event_id for safe retries.
+A replay does not advance counters. Supply explicit timestamps for high-rate data.
+Timing gaps and early readings generate warnings without blocking valid values.
+Missing status is computed on read using the last observed timestamp or registration
+time. There is no background paging worker for sensor issues.
+
+Inspect each ingest result's optional quality.quarantined field. A quarantined
+reading returns HTTP 200 with reason quarantined, skips scoring, and creates no
+equipment ticket or Telegram alert. Other valid channels can proceed. A batch
+error rolls back the entire transaction. Existing malformed payload checks still
+reject the batch before quality evaluation. Never use these filters in place of
+equipment protection or set them to hide genuine equipment faults.
+
+The dashboard shows active issues and lifetime acceptance percentage (100 times
+accepted / submitted, excluding retries). GET /v1/quality returns registered
+streams plus the 100 newest sensor incidents, including raw values, units,
+timestamps, reasons and a blocked flag. The incident log is independent of
+maintenance tickets. Records remain in MySQL or the temporary SQLite demo.

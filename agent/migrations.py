@@ -17,7 +17,19 @@ def initial(query, sqlite):
         query('CREATE INDEX IF NOT EXISTS incident_stream ON pm_incidents(machine,sensor,status)')
 
 
-VERSIONS = (initial,)
+def sensor_quality(query, sqlite):
+    engine = '' if sqlite else ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
+    identity = 'INTEGER PRIMARY KEY' if sqlite else 'INTEGER PRIMARY KEY AUTO_INCREMENT'
+    query("""CREATE TABLE IF NOT EXISTS pm_sensors (
+        machine VARCHAR(50) NOT NULL, sensor VARCHAR(50) NOT NULL, unit VARCHAR(20) NOT NULL,
+        policy TEXT NOT NULL, stats TEXT NOT NULL, PRIMARY KEY(machine,sensor))""" + engine)
+    query(f"""CREATE TABLE IF NOT EXISTS pm_quality (
+        id {identity}, machine VARCHAR(50) NOT NULL, sensor VARCHAR(50) NOT NULL,
+        ts CHAR(24) NOT NULL, raw_value DOUBLE NOT NULL, unit VARCHAR(20) NOT NULL,
+        reasons VARCHAR(128) NOT NULL, blocked INT NOT NULL)""" + engine)
+
+
+VERSIONS = (initial, sensor_quality)
 
 
 def migrate(query, sqlite):

@@ -60,6 +60,7 @@ def validate(body):
 
 
 def ingest(query, body, detector: Detector = detect):
+    from .quality import inspect
     stamp = validate(body)
     event = body.get('event_id')
     machine = body['machine_id']
@@ -75,6 +76,14 @@ def ingest(query, body, detector: Detector = detect):
     for row in body['readings']:
         sensor, value, unit = row['sensor'], row['value'], row.get('unit', '')
         stream = machine, sensor
+        normalized, canonical, quality = inspect(query, stream, stamp, value, unit, 'ts' in body)
+        if quality and quality['quarantined']:
+            results.append(dict(machine_id=machine, sensor_type=sensor, ts=stamp, currentValue=value,
+                                unit=unit, reason='quarantined', quality=quality, anomaly=False,
+                                samples=0, mean=None, std=None, slope=None, z=None, severity=None,
+                                alert_queued=False, ticket_id=None))
+            continue
+        value, unit = normalized, canonical
         last = query('''SELECT ts,unit FROM pm_samples WHERE machine=? AND sensor=?
                         ORDER BY id DESC LIMIT 1''', *stream).fetchone()
         if last and (last['unit'] != unit or last['ts'] > stamp):
@@ -82,6 +91,8 @@ def ingest(query, body, detector: Detector = detect):
         history = query('''SELECT metric FROM pm_samples WHERE machine=? AND sensor=?
                            AND severity IS NULL ORDER BY id DESC LIMIT ?''', *stream, DEFAULTS.history).fetchall()
         result = dict(detector([r['metric'] for r in reversed(history)], value))
+        if quality:
+            result['quality'] = quality
         severity = result['severity']
         sample = query('''INSERT INTO pm_samples
             (machine,sensor,unit,ts,metric,reason,severity,baseline,z)

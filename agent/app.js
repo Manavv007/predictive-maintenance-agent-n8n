@@ -86,6 +86,15 @@ async function refresh(action) {
     state = await request('/v1/overview');
     $('form').hidden = $('[role=alert]').hidden = true;
     $('#panel').hidden = false;
+    const streams = state.quality || [];
+    $('#quality').hidden = !streams.length;
+    $('#quality-list').replaceChildren(...streams.map(s => {
+      const row = document.createElement('p');
+      const status = s.issues.join(', ').replaceAll('_', ' ') || (s.total ? 'clear' : 'waiting');
+      row.textContent = id(s)+' · '+status+' · '+(s.score == null ? '—' : s.score+'% accepted')+
+        ' · '+s.rejected+' quarantined of '+s.total;
+      return row;
+    }));
     $('#updated').textContent = 'Updated '+new Date().toLocaleTimeString();
     render();
   } catch (error) {
