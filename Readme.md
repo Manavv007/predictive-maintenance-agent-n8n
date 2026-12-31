@@ -404,3 +404,115 @@ fresh creation, legacy upgrades, repeat startup and interruption. Back up before
 upgrades and use one migration writer. MySQL DDL may commit implicitly.
 Restore a verified backup for rollback. Run `python -m unittest -v` before
 submitting changes and document any deliberate baseline change.
+
+## Sensor quality
+
+Register a stream with the admin key before enabling quality checks. Unregistered
+streams keep their original scoring, unit and ordering rules. The demo accepts
+these calls on localhost without keys.
+
+```sh
+curl -H "X-API-Key: $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"machine_id":"oven","sensor":"probe","unit":"°C","min":0,"max":200,"interval_s":10,"tolerance":0.25,"max_rate":2,"freeze_count":6}' \
+  http://127.0.0.1:8080/v1/sensors
+curl -H "X-API-Key: $ADMIN_KEY" http://127.0.0.1:8080/v1/quality
+```
+
+POST replaces the entire rule set for one machine and sensor. Keep its canonical
+unit fixed. Send only machine_id, sensor and unit to remove optional thresholds.
+Counters and history survive configuration changes. Configure limits from
+verified sensor specifications. These example values are illustrative.
+
+| Setting | Interpretation |
+|---|---|
+| min, max | Inclusive instrument range in canonical units |
+| max_rate | Maximum absolute change per second since the last accepted reading |
+| freeze_count | Quarantine from this many consecutive equal accepted/candidate values until the reading changes |
+| interval_s, tolerance | Expected seconds between arrivals by sample timestamp, with fractional tolerance (default 25%) |
+| reference, max_bias | Optional paired calibration check against a known stable reference, not automatic diagnosis of gradual drift |
+
+Compatible °C/°F, Pa/kPa/bar and mm/s/m/s readings are normalized before
+validation. Range, rate, reference, freeze, incompatible units and repeated or
+older explicit timestamps quarantine that reading. Use event_id for safe retries.
+A replay does not advance counters. Supply explicit timestamps for high-rate data.
+Timing gaps and early readings generate warnings without blocking valid values.
+Missing status is computed on read using the last observed timestamp or registration
+time. There is no background paging worker for sensor issues.
+
+Inspect each ingest result's optional quality.quarantined field. A quarantined
+reading returns HTTP 200 with reason quarantined, skips scoring, and creates no
+equipment ticket or Telegram alert. Other valid channels can proceed. A batch
+error rolls back the entire transaction. Existing malformed payload checks still
+reject the batch before quality evaluation. Never use these filters in place of
+equipment protection or set them to hide genuine equipment faults.
+
+The dashboard shows active issues and lifetime acceptance percentage (100 times
+accepted / submitted, excluding retries). GET /v1/quality returns registered
+streams plus the 100 newest sensor incidents, including raw values, units,
+timestamps, reasons and a blocked flag. The incident log is independent of
+maintenance tickets. Records remain in MySQL or the temporary SQLite demo.
+
+## Phase 3 · Statistical detectors
+
+The existing Z-score/EWMA scorer remains the default. To try one alternative,
+include a detector object in the **complete** admin sensor policy. Registration
+replaces previous settings, so preserve any quality limits you still need.
+
+```json
+{
+  "machine_id": "oven",
+  "sensor": "probe",
+  "unit": "°C",
+  "min": 0,
+  "max": 200,
+  "detector": {"method": "mad", "upper": 1.5, "lower": 1, "min_effect": 2}
+}
+```
+
+Remove detector from the replacement policy to return to default. The optional
+upper and lower multipliers (0.01–100, default 1) scale the method's positive
+and negative limits. Higher values reduce sensitivity. The minimum effect
+(default 0) is in canonical sensor units. It uses the latest deviation from the
+reference median, the recent median for change/consensus, or clipped mean
+deviation for anchored. The result includes method, reason, threshold, effect
+and evidence_ratio after warm-up. A ratio of 1 crosses the limit, 1.5 is high
+and 2 is critical, subject to the effect gate. This ratio is not a probability.
+
+**History matters.** All new methods require 100 quality-approved observations,
+including previous equipment alarms. Quarantined readings are excluded. Rolling
+methods compare the 80 older points with the latest 20 and the incoming value.
+They can adapt to sustained faults. The baseline and scale fields (mean, std)
+carry the median and scaled MAD with a 1% floor for these methods. Slope is
+least-squares change per sample. Anchored uses the first 100 approved readings
+ever stored for the stream, even when activated later. Use it only with verified
+commissioning data. Switching methods does not reset tickets or stored readings.
+
+### Pump replay
+
+Run `python -m benchmarks.data --dataset skab` and then
+`python -m benchmarks.statistical`. The command writes per-run counts, delays
+and 1,000-draw run bootstrap estimates to `.bench/statistical.json`.
+Each sensor uses the listed method at its default limits. Any channel can flag
+the machine. Healthy flags are out of 9,405 separate healthy timestamps.
+Fresh hits require a new alarm during one of 34 fault intervals.
+
+| Method | Statistic | F1 | Fresh hits | Healthy flags |
+|---|---|---:|---:|---:|
+| Existing default | Accepted-history Z and EWMA | 58.16% | 28 | 5,564 |
+| mad | Modified Z, four robust scales | 44.24% | 34 | 3,374 |
+| iqr | Quartiles extended by two interquartile ranges | 37.42% | 34 | 1,053 |
+| hampel | Local nine-point median and MAD | 40.12% | 34 | 3,929 |
+| quantile | Dynamic tail bounds with two-scale margin | 25.38% | 34 | 323 |
+| cusum | Two-sided cumulative deviations | 56.12% | 34 | 5,071 |
+| ewma | Smoothed deviations with control limits | 52.48% | 34 | 2,897 |
+| trend | Standardized linear slope | 51.68% | 34 | 6,892 |
+| change | Five-point median shift | 48.33% | 34 | 2,187 |
+| consensus | Shift with directional confirmation | 48.08% | 34 | 2,032 |
+| anchored | Fixed reference and clipped ten-point mean | 74.32% | 26 | 8,322 |
+
+Anchored reached 65.87% precision and 85.25% recall but flagged 88.48% of
+healthy timestamps. Quantile reduced healthy flags at the cost of 15.67% recall.
+A method can trigger once in every episode while missing most fault timestamps.
+These experiments reuse the development recordings, with different warm-ups.
+No alternative yet warrants replacing the default. The earlier offline shift
+prototype is a separate algorithm.
