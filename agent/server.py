@@ -2,16 +2,18 @@ import argparse
 import hmac
 import json
 import logging
-import os
+import time
+from uuid import uuid4
 import random
-import re
 import tempfile
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .core import Invalid, claim, delivered, ingest, iso, transition
-from .store import Store, overview
+from .core import Invalid, ingest, iso
+from .store import Store
+from .service import dispatch
+from .settings import Settings
 
 
 def seed(store):
@@ -34,11 +36,18 @@ def seed(store):
 
 class Handler(BaseHTTPRequestHandler):
     def send(self, code, data, mime='application/json'):
+        self.status = code
+        if code >= 400:
+            data.update(code={400: 'invalid_request', 401: 'unauthorized', 403: 'forbidden',
+                              404: 'not_found', 409: 'conflict', 413: 'payload_size',
+                              415: 'media_type', 503: 'unavailable'}[code],
+                        request_id=self.request_id)
         if not isinstance(data, bytes):
             data = json.dumps(data, allow_nan=False).encode()
         self.send_response(code)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(data)))
+        self.send_header('X-Request-ID', self.request_id)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'")
@@ -69,28 +78,22 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != 'application/json':
                 return self.send(415, dict(error='Expected application/json'))
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 65536:
+            if not 0 < size <= self.server.settings.max_bytes:
                 return self.send(413, dict(error='Request must be 1–65536 bytes'))
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise Invalid('Expected JSON object')
-        match = re.fullmatch(r'/v1/tickets/([0-9]{1,10})', path)
-        with self.server.store.transaction(read=not post) as q:
-            if not post and path == '/v1/overview':
-                result = overview(q)
-            elif post and path == '/v1/ingest':
-                result = ingest(q, body)
-            elif post and match:
-                result = transition(q, int(match[1]), body.get('status'))
-            elif post and path == '/v1/alerts/claim':
-                result = claim(q)
-            elif post and path == '/v1/alerts/sent':
-                result = delivered(q, body.get('lease'))
-            else:
-                return self.send(404, dict(error='Unknown route'))
+        result = dispatch(self.server.store, path, post, body if post else None)
         self.send(200, result)
 
+    def log_message(self, format, *args):
+        # Avoid logging raw request lines, query strings or headers.
+        pass
+
     def do_GET(self):
+        self.request_id = uuid4().hex
+        self.status = 500
+        start = time.monotonic()
         try:
             self.handle_api()
         except Invalid as exc:
@@ -98,23 +101,29 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self.send(400, dict(error='Malformed request'))
         except Exception:
-            logging.exception('Request failed')
+            logging.exception('Request failed %s', self.request_id)
             self.send(503, dict(error='Service unavailable'))
+
+        finally:
+            logging.info(json.dumps(dict(request_id=self.request_id, method=self.command,
+                                         status=self.status,
+                                         elapsed_ms=round((time.monotonic()-start)*1000, 2))))
 
     do_POST = do_GET
 
 
 def create_server(store, port, demo):
-    keys = os.getenv('INGEST_KEY', ''), os.getenv('ADMIN_KEY', '')
-    if not demo and (min(map(len, keys)) < 24 or keys[0] == keys[1]):
-        raise RuntimeError('Set distinct INGEST_KEY and ADMIN_KEY of at least 24 characters')
+    settings = Settings.from_env()
+    settings.check_server(demo, port)
     server = ThreadingHTTPServer(('127.0.0.1' if demo else '0.0.0.0', port), Handler)
     server.demo, server.store = demo, store
-    server.ingest_key, server.admin_key = keys
+    server.settings = settings
+    server.ingest_key, server.admin_key = settings.ingest_key, settings.admin_key
     return server
 
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument('--demo', action='store_true')
     parser.add_argument('--port', type=int, default=8080)

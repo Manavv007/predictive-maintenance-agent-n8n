@@ -1,8 +1,7 @@
-import os
-import re
 import sqlite3
 from contextlib import contextmanager
-from pathlib import Path
+from .migrations import migrate
+from .settings import Settings
 
 
 class Store:
@@ -10,21 +9,11 @@ class Store:
 
     def __init__(self, path=None):
         self.sqlite = path
+        self.settings = Settings.from_env()
+        if not path and not self.settings.password:
+            raise RuntimeError('Set MYSQL_PASSWORD')
         with self.transaction(setup=True) as query:
-            ddl = (Path(__file__).resolve().parents[1] / 'sql/schema.sql').read_text()
-            for statement in ddl.split(';'):
-                statement = statement.strip()
-                if not statement:
-                    continue
-                if path:
-                    statement = statement.replace("ON DUPLICATE KEY UPDATE id=1", "ON CONFLICT DO NOTHING")
-                    statement = re.sub(r',\s*INDEX [^\n]+', '', statement.replace(' AUTO_INCREMENT', ''))
-                elif statement.startswith('CREATE'):
-                    statement += ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
-                query(statement)
-            if path:
-                query('CREATE INDEX IF NOT EXISTS sample_stream ON pm_samples(machine,sensor,id)')
-                query('CREATE INDEX IF NOT EXISTS incident_stream ON pm_incidents(machine,sensor,status)')
+            migrate(query, bool(path))
 
     @contextmanager
     def transaction(self, setup=False, read=False):
@@ -33,8 +22,8 @@ class Store:
             db.row_factory = sqlite3.Row
         else:
             import pymysql
-            db = pymysql.connect(host=os.getenv('MYSQL_HOST', 'mysql'), user='pm',
-                                 password=os.environ['MYSQL_PASSWORD'], database='pm_agent',
+            db = pymysql.connect(host=self.settings.host, user='pm',
+                                 password=self.settings.password, database='pm_agent',
                                  cursorclass=pymysql.cursors.DictCursor, connect_timeout=5,
                                  read_timeout=15, write_timeout=15)
         try:

@@ -2,7 +2,7 @@
 
 [![Maintenance checks](https://github.com/Manavv007/predictive-maintenance-agent-n8n/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Manavv007/predictive-maintenance-agent-n8n/actions/workflows/checks.yml)
 
-[Quick demo](#try-it-in-a-minute) · [Trigger a ticket](#trigger-a-ticket) · [Docker setup](#run-the-integrated-stack) · [API and scoring](#what-happens-to-a-reading) · [Benchmarks](#benchmarks) · [Tests](#verification)
+[Quick demo](#try-it-in-a-minute) · [Trigger a ticket](#trigger-a-ticket) · [Docker setup](#run-the-integrated-stack) · [API and scoring](#what-happens-to-a-reading) · [Benchmarks](#benchmarks) · [Reproduce](#reproduce-the-benchmarks) · [Tests](#verification)
 
 Detect unusual machine readings, investigate the trend and track the repair in one place. n8n accepts sensor batches and delivers Telegram notifications. A Python service scores each sensor separately and commits samples, tickets and pending alerts together in MySQL.
 
@@ -366,3 +366,41 @@ node --check agent/app.js
 ```
 
 The default tests use disposable SQLite databases. Set `TEST_MYSQL=1` only against a fresh isolated test database. The suite exercises queue delivery and writes test records. For browser checks install Playwright, run `python -m playwright install chromium`, then `python -m tests.browser`. The GitHub Actions configuration also checks Compose, runs the suite against MySQL, imports the workflow in n8n and captures a dashboard screenshot. A real Telegram send requires your own bot.
+
+## Reproduce the benchmarks
+
+Run the offline check from the project root with Python 3.12. The next two
+commands fetch checksum-pinned SKAB and NAB inputs and compare all seven pump
+strategies. They never send notifications.
+
+```sh
+python -m benchmarks.run --check
+python -m benchmarks.data
+python -m benchmarks.compare --all --check
+```
+
+Open the printed `report.md` path for the leaderboard, ROC and precision-recall
+plots and count changes. See the [benchmark guide](benchmarks/README.md) for
+ticket replay, API load tests, dataset adapters and evaluation limits.
+
+## Engineering guide
+
+HTTP authorization, validation of request envelopes and request IDs live in
+`agent/server.py`. Application operations use `agent/service.py` for transaction
+boundaries. `agent/core.py` owns batch validation, idempotency and tickets.
+`agent/detection.py` scores accepted history without database access. To test a
+new scorer pass a callable following the Detector protocol to `ingest`. Keep the
+existing detector as the default until the alternative passes independent tests.
+
+Settings live in `agent/settings.py`. Successful JSON bodies are unchanged.
+API errors keep `error` and add `code` and `request_id`. Match the latter to
+the X-Request-ID header and JSON timing logs. The service avoids logging sensor
+payloads, credentials and query strings.
+
+The store records applied versions in `pm_migrations`. Version 1 adopts the
+existing schema without deleting rows. Keep `sql/schema.sql` as the immutable
+first version. Append restart-safe changes to `agent/migrations.py` and test
+fresh creation, legacy upgrades, repeat startup and interruption. Back up before
+upgrades and use one migration writer. MySQL DDL may commit implicitly.
+Restore a verified backup for rollback. Run `python -m unittest -v` before
+submitting changes and document any deliberate baseline change.

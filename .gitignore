@@ -8,3 +8,4 @@ n8n_data/
 __pycache__/
 *.pyc
 /dashboard.png
+/.bench/
