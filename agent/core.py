@@ -2,12 +2,13 @@ import hashlib
 import json
 import re
 import secrets
-import statistics
 import time
 from datetime import datetime, timezone, timedelta
 
+from .detection import Detector, MIN_HISTORY, detect
+from .settings import DEFAULTS
+
 LEVELS = [None, 'medium', 'high', 'critical']
-MIN_HISTORY = 10
 
 
 class Invalid(ValueError):
@@ -36,13 +37,13 @@ def validate(body):
     stamp = body.get('ts', iso())
     try:
         dt = datetime.fromisoformat(stamp)
-        if dt.tzinfo is None or dt > datetime.now(timezone.utc) + timedelta(minutes=5):
+        if dt.tzinfo is None or dt > datetime.now(timezone.utc) + timedelta(minutes=DEFAULTS.future_minutes):
             raise ValueError
         stamp = iso(dt)
     except (TypeError, ValueError, OverflowError):
         raise Invalid('Use an ISO timestamp with timezone, at most five minutes ahead')
     readings = body.get('readings')
-    if not isinstance(readings, list) or not 1 <= len(readings) <= 64:
+    if not isinstance(readings, list) or not 1 <= len(readings) <= DEFAULTS.max_sensors:
         raise Invalid('Expected 1–64 readings')
     seen = set()
     for row in readings:
@@ -58,32 +59,7 @@ def validate(body):
     return stamp
 
 
-def detect(history, value):
-    n = len(history)
-    result = dict(samples=n, currentValue=value, mean=None, std=None, z=None,
-                  slope=None, reason='warming_up', severity=None, anomaly=False)
-    if n < MIN_HISTORY:
-        return result
-    mean = statistics.fmean(history)
-    std = statistics.pstdev(history)
-    delta = value - mean
-    previous = history[0]
-    for x in history[1:]:
-        previous += 0.3 * (x - previous)
-    slope = 0.3 * (value - previous)
-    floor = max(1e-9, 0.01 * abs(mean))
-    z = delta / max(std, floor)
-    level, reason = None, 'normal'
-    if abs(z) >= 3:
-        level, reason = ('critical' if abs(z) >= 5 else 'high'), 'spike' if delta > 0 else 'drop'
-    elif abs(slope) > max(0.05 * abs(mean), 0.6 * std, floor):
-        level, reason = 'medium', 'ewma_shift'
-    result.update(mean=mean, std=std, z=z, slope=slope, severity=level,
-                  anomaly=bool(level), reason=reason)
-    return result
-
-
-def ingest(query, body):
+def ingest(query, body, detector: Detector = detect):
     stamp = validate(body)
     event = body.get('event_id')
     machine = body['machine_id']
@@ -104,8 +80,8 @@ def ingest(query, body):
         if last and (last['unit'] != unit or last['ts'] > stamp):
             raise Conflict(f'{sensor} requires consistent units and chronological data')
         history = query('''SELECT metric FROM pm_samples WHERE machine=? AND sensor=?
-                           AND severity IS NULL ORDER BY id DESC LIMIT 100''', *stream).fetchall()
-        result = detect([r['metric'] for r in reversed(history)], value)
+                           AND severity IS NULL ORDER BY id DESC LIMIT ?''', *stream, DEFAULTS.history).fetchall()
+        result = dict(detector([r['metric'] for r in reversed(history)], value))
         severity = result['severity']
         sample = query('''INSERT INTO pm_samples
             (machine,sensor,unit,ts,metric,reason,severity,baseline,z)
@@ -140,10 +116,12 @@ def record_incident(query, result, sample):
             VALUES (?,?,?,?,?,1,'open',?)""", machine, sensor, stamp, stamp, level, sample).lastrowid
     result.update(ticket_id=key, alert_queued=notify)
     if notify:
+        mean = 'n/a' if result['mean'] is None else format(result['mean'], '.4g')
+        z = 'n/a' if result['z'] is None else format(result['z'], '.2f')
         message = (f"#{key} {level.upper()} | {machine} / {sensor}\n"
                    f"{result['reason']} at {stamp}\n"
                    f"Value {result['currentValue']} {result['unit']} | "
-                   f"baseline {result['mean']:.4g} | z {result['z']:.2f}")
+                   f"baseline {mean} | z {z}")
         query('INSERT INTO pm_alerts (incident_id,message,available) VALUES (?,?,0)', key, message)
 
 
