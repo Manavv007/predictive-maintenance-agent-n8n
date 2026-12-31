@@ -29,7 +29,17 @@ def sensor_quality(query, sqlite):
         reasons VARCHAR(128) NOT NULL, blocked INT NOT NULL)""" + engine)
 
 
-VERSIONS = (initial, sensor_quality)
+def baselines(query, sqlite):
+    engine = '' if sqlite else ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin'
+    identity = 'INTEGER PRIMARY KEY' if sqlite else 'INTEGER PRIMARY KEY AUTO_INCREMENT'
+    query("""CREATE TABLE IF NOT EXISTS pm_baselines (
+        machine VARCHAR(50) NOT NULL, sensor VARCHAR(50) NOT NULL, mode_id VARCHAR(20) NOT NULL,
+        payload TEXT NOT NULL, PRIMARY KEY(machine,sensor,mode_id))""" + engine)
+    query(f"""CREATE TABLE IF NOT EXISTS pm_calibrations (
+        id {identity}, payload TEXT NOT NULL)""" + engine)
+
+
+VERSIONS = (initial, sensor_quality, baselines)
 
 
 def migrate(query, sqlite):

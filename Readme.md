@@ -516,3 +516,72 @@ A method can trigger once in every episode while missing most fault timestamps.
 These experiments reuse the development recordings, with different warm-ups.
 No alternative yet warrants replacing the default. The earlier offline shift
 prototype is a separate algorithm.
+
+## Phase 4 · Operating baselines
+
+Enable the experimental adaptive method by posting a complete sensor policy to
+`/v1/sensors` with the admin key. Preserve any existing quality limits.
+
+```json
+{"machine_id":"motor","sensor":"temperature","unit":"°C",
+ "detector":{"method":"adaptive","idle_pct":15,"high_pct":80}}
+```
+
+Send the operating context at the top level of the ingestion batch.
+
+```json
+{"machine_id":"motor","load_pct":85,"readings":[{"sensor":"temperature","unit":"°C","value":72}]}
+```
+
+* Explicit `operating_state` takes precedence. Options are offline, startup,
+  idle, normal, high, shutdown and maintenance. Otherwise zero load means
+  offline, positive load below idle_pct means idle and load at or above
+  high_pct means high. Missing load defaults to normal. Supply a trustworthy
+  load signal. The algorithm cannot infer machine load from temperature alone.
+* Each machine, sensor and state starts with 100 quality-approved observations.
+  No adaptive alarm fires during learning. Commission only on known healthy
+  operation. The initial reference is provisional until reviewed. Returning to
+  a state restores its saved history, including across restarts.
+* A ten-reading clipped mean detects shifts against a center blending 30 and
+  up to 200 accepted values. Center movement is bounded to one commissioning
+  standard deviation. Noise scale is bounded to 1–1.5 times the initial scale.
+  Shift alarms freeze adaptation. Large individual outliers also stay out of
+  the learned history. The recent window still tracks recovery. Upper/lower
+  sensitivity multipliers and min_effect are supported. This smoothed detector
+  can miss isolated spikes. It is unsuitable for emergency protection.
+* Drift is the last 30 observations' mean deviation from commissioning in
+  reference standard deviations. After 30 consecutive alarms the dashboard
+  requests review. No prolonged shift becomes healthy by timeout.
+* The dashboard and admin GET /v1/baselines show per-state references,
+  status and the latest 100 calibration actions. Verify marks the current
+  reference reviewed. Reset starts a new 100-reading reference after maintenance.
+  Neither closes tickets. POST /v1/baselines requires machine_id, sensor,
+  operating_state, version and count from the current snapshot, plus action
+  (verify or reset), confirmed_healthy=true and a reason. Stale approvals return
+  409. Pause ingestion for a stable review on fast streams. Approvals use the
+  shared operator key and do not establish individual identity.
+* Migration 3 adds state and audit tables. Existing policies are unchanged.
+  Changing the method away from adaptive preserves state for later reuse.
+
+### Replay and limitations
+
+Run `python -m benchmarks.data` then `python -m benchmarks.adaptive`.
+The output is in `.bench/adaptive.json`. No operating labels were inferred
+from fault annotations. All public recordings use one state per stream.
+
+| Metric | Existing default | Adaptive |
+|---|---:|---:|
+| SKAB F1 | 58.16% | 74.19% |
+| Precision | 45.61% | 69.63% |
+| Recall | 80.23% | 79.38% |
+| Fresh detections | 28/34 | 29/34 |
+| Median delay among detections | 1.5 s | 38 s |
+| False starts in labeled runs | 5,161 | 41 |
+| Healthy timestamps flagged | 5,564/9,405 | 8,165/9,405 |
+| Longest NAB machine alarm | 5,732 readings | 699 readings |
+| Longest NAB ambient alarm | 46 readings | 136 readings |
+
+A smaller count of alarm starts can hide a prolonged alarm. The longest healthy
+alarm lasted 7,938 readings. These results support supervised testing only.
+State switching is tested synthetically. Public results do not establish its
+benefit on assets with known load changes. The default remains unchanged.

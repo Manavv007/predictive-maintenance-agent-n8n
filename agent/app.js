@@ -86,6 +86,7 @@ async function refresh(action) {
     state = await request('/v1/overview');
     $('form').hidden = $('[role=alert]').hidden = true;
     $('#panel').hidden = false;
+    showBaselines(state.baselines);
     const streams = state.quality || [];
     $('#quality').hidden = !streams.length;
     $('#quality-list').replaceChildren(...streams.map(s => {
@@ -121,3 +122,41 @@ request('/health').then(info=>{
   else $('form').hidden = false;
 }).catch(()=> $('#mode').textContent='Service unavailable');
 setInterval(()=>{ if (!$('#panel').hidden && !document.hidden && document.activeElement === document.body) refresh(); },10000);
+
+
+function showBaselines({streams, history}) {
+  $('#baselines').hidden = !streams.length;
+  const label = s => [s.machine_id, s.sensor, s.operating_state].join(' / ');
+  $('#baseline-list').replaceChildren(...streams.map(s => {
+    const row = document.createElement('p');
+    const status = s.reference == null ? 'Learning '+s.count+'/100' :
+      s.review_required ? 'Review sustained shift' : s.alarm ? 'Shift' :
+      s.verified ? 'Verified reference' : 'Provisional reference';
+    row.textContent = label(s)+' · v'+s.version+' · '+status+' · reference '+num(s.reference)+
+      ' · current baseline '+num(s.center)+' · drift '+num(s.drift_z)+' σ ';
+    if (s.reference != null) {
+      for (const action of ['verify','reset']) {
+        const button = document.createElement('button');
+        button.textContent = action === 'verify' ? 'Verify' : 'Reset';
+        button.onclick = async () => {
+          const reason = prompt('Reason to '+action+' '+label(s)+'?');
+          if (!reason || !confirm('Confirm equipment is healthy and '+action+' this reference?')) return;
+          try {
+            await request('/v1/baselines', {...s, action, reason, confirmed_healthy:true});
+            await refresh();
+          } catch (error) {
+            alert(error.message);
+          }
+        };
+        row.append(' ', button);
+      }
+    }
+    return row;
+  }));
+  $('#baseline-history').replaceChildren(...history.map(h => {
+    const line = document.createElement('p');
+    line.textContent = new Date(h.at).toLocaleString()+' · '+label(h.before)+' · '+h.action+
+      ' v'+h.before.version+' → v'+h.version+' · previous reference '+num(h.before.reference)+' · '+h.reason;
+    return line;
+  }));
+}
